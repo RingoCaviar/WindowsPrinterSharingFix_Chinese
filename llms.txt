@@ -26,9 +26,9 @@ System administrators and RMM tools can invoke the tool directly without interac
 - `.\WindowsPrinterSharingFix.exe -Plan`: Dry-run simulation displaying all 50 remediation actions without modifying system state.
 - `.\WindowsPrinterSharingFix.exe -Analyze`: Compares live machine configuration against recommended baselines and outputs targeted fix recommendations.
 - `.\WindowsPrinterSharingFix.exe -Audit`: Generates a timestamped JSON/text audit report in `C:\WindowsPrinterSharingFixBackup`.
-- `.\WindowsPrinterSharingFix.exe -Debug`: Verbose execution with post-write readback verification on each registry modification.
+- `.\WindowsPrinterSharingFix.exe -VerboseMode`: Verbose execution with post-write readback verification on each registry modification.
 - `.\WindowsPrinterSharingFix.exe -NoPause`: Suppresses interactive pause prompts for headless automation.
-- `.\WindowsPrinterSharingFix.exe -Language EN|ID`: Overrides UI language (English or Indonesian).
+- `.\WindowsPrinterSharingFix.exe -Language ZH-CN`: Selects Simplified Chinese. Use `EN` or `ID` for English or Indonesian.
 
 ## Error Code Quick Lookup & Technical Root Cause
 

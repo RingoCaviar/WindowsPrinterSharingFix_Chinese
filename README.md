@@ -1,3 +1,5 @@
+[简体中文使用指南](README.zh-CN.md) · [简体中文离线手册](docs/documentation.zh-CN.html)
+
 <div align="center">
 
   <h1>Windows Printer Sharing Fix</h1>
@@ -18,7 +20,7 @@
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/network/members"><img src="https://img.shields.io/github/forks/khairudinfahmi/WindowsPrinterSharingFix?style=flat-square&logo=github&color=3b82f6" alt="GitHub Forks"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/issues"><img src="https://img.shields.io/github/issues/khairudinfahmi/WindowsPrinterSharingFix?style=flat-square&color=ef4444" alt="GitHub Issues"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell&logoColor=white" alt="PowerShell"></a>
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Language-English%20%7C%20Indonesian-8b5cf6?style=flat-square" alt="Language"></a>
+    <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Language-EN%20%7C%20ID%20%7C%20ZH--CN-8b5cf6?style=flat-square" alt="English, Indonesian, and Simplified Chinese"></a>
   </p>
 
   <p>
@@ -35,6 +37,8 @@
 
 </div>
 
+本分支支持简体中文。要使用中文，请在菜单中输入 `L` 并按回车，或从本分支用 `-Language ZH-CN` 启动。
+
 > ⭐ **Found this helpful?** If this utility fixed your office printer sharing or saved you hours of troubleshooting, please **give this repository a Star**! It helps more sysadmins, IT technicians, and home office users discover this project.
 
 **Windows Printer Sharing Fix** is a fully automated PowerShell utility that diagnoses and fixes printer sharing and network printing failures on Windows networks (Workgroups and Active Directory domains).
@@ -47,9 +51,10 @@ Fully supports **Windows 10**, **Windows 11 (including 24H2, 25H2, 26H2+)**, **A
 
 ## Key Features
 
-1. **Bilingual Interface (English & Indonesian)**:
-   - Toggle the interface language anytime by pressing **`[L]`** at any menu or prompt.
+1. **Interface Languages (English, Indonesian & Simplified Chinese)**:
+   - Enter **`L`** in the main menu or a submenu to cycle through English, Indonesian, and Simplified Chinese.
    - Your language preference is saved in the registry (`HKCU:\Software\WindowsPrinterSharingFix\Language`).
+   - On Simplified Chinese Windows, the interface defaults to Chinese when no language preference has been saved. Use `-Language ZH-CN`, `-Language EN`, or `-Language ID` to select the language for the current run.
 2. **Real-Time System Health Banner**:
    - The header displays the live status of the 4 core Windows printer sharing components every time a menu opens:
      ```text
@@ -182,6 +187,8 @@ Fully supports **Windows 10**, **Windows 11 (including 24H2, 25H2, 26H2+)**, **A
 
 ## Quick Start Guide
 
+To launch the localized build from this branch, use the [Simplified Chinese quick start](README.zh-CN.md#快速开始). Options 0–2 below use the upstream project and its release files.
+
 ### Option 0: One-Liner Web Launch (Instant - No Download Required)
 Open PowerShell as Administrator (`Win + X` -> **Terminal (Admin)** or **Windows PowerShell (Admin)**) and paste:
 ```powershell
@@ -230,7 +237,7 @@ Execute specialized playbooks directly via command line:
 .\WindowsPrinterSharingFix.exe -Audit
 
 # Run fixes with verbose readback verification
-.\WindowsPrinterSharingFix.exe -Debug
+.\WindowsPrinterSharingFix.exe -VerboseMode
 
 # Run full system diagnostics and export an interactive HTML report
 .\WindowsPrinterSharingFix.exe -Diagnose
@@ -243,6 +250,9 @@ Execute specialized playbooks directly via command line:
 
 # Launch in English explicitly
 .\WindowsPrinterSharingFix.exe -Language EN
+
+# Launch this branch's executable in Simplified Chinese
+.\WindowsPrinterSharingFix.exe -Language ZH-CN
 ```
 
 ---
@@ -293,7 +303,7 @@ The main console provides 90 direct execution module codes (`1`–`90`), structu
   [8] Backup, System Diagnostics & Recovery
   [9] Help & Usage Guide
 
-  [L] Switch Language (English / Indonesia)
+  [L] Switch Language (English / Indonesia / 简体中文)
   [?] Display Module Help (e.g., ? 84 or help 86)
   [0] Exit Application
 ```
@@ -492,7 +502,7 @@ Windows Print Spooler often starts before wireless (Wi-Fi) or dynamic DHCP Ether
 ### Prerequisites
 - Windows 10 / 11 / Server (x64 or ARM64)
 - PowerShell 5.1+
-- Inno Setup 6 (for building the installer)
+- Inno Setup 6.5.0 or later (for building the installer)
 
 ### Compile Portable Executable & Setup Installer
 ```powershell

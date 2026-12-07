@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Windows Printer Sharing Fix - v2.4.4
@@ -83,15 +83,16 @@ $script:IsPlanMode     = [bool]$Plan
 $script:IsVerifyMode   = [bool]$Verify
 $script:IsReadOnlyMode = ($script:IsAnalyzeMode -or $script:IsAuditMode -or $script:IsPlanMode -or $script:IsVerifyMode)
 
-$script:lang = "ID"
+$script:appLanguages = @("EN", "ID", "ZH-CN")
+$script:lang = if ([Globalization.CultureInfo]::CurrentUICulture.Name -match '^zh-(Hans(?:-|$)|CN$|SG$)') { "ZH-CN" } else { "ID" }
 try {
     $savedLang = (Microsoft.PowerShell.Management\Get-ItemProperty -Path "HKCU:\Software\WindowsPrinterSharingFix" -Name "Language" -ErrorAction SilentlyContinue).Language
-    if ($savedLang -in @("ID", "EN")) {
-        $script:lang = $savedLang
+    if ($savedLang -in $script:appLanguages) {
+        $script:lang = $savedLang.ToUpperInvariant()
     }
 } catch {}
-if ($Language -and $Language -match '^(EN|ID)$') {
-    $script:lang = $Language.ToUpper()
+if ($Language -in $script:appLanguages) {
+    $script:lang = $Language.ToUpperInvariant()
 }
 
 $script:logFile = $null
@@ -155,6 +156,19 @@ else {
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'
 
+function Get-AppText {
+    param(
+        [string]$En,
+        [string]$Id = $En,
+        [string]$Zh
+    )
+    switch ($script:lang) {
+        'EN' { $En }
+        'ZH-CN' { $Zh }
+        default { $Id }
+    }
+}
+
 function Write-Log {
     param(
         [string]$Message,
@@ -172,7 +186,7 @@ function Write-Log {
 
     if (-not $NoConsole) {
         if ($Type -eq "ERROR") {
-            Write-Host "  [ERROR] $Message" -ForegroundColor Red
+            Write-Host (Get-AppText "  [ERROR] $Message" -Zh "  [错误] $Message") -ForegroundColor Red
         }
         elseif ($Type -eq "WARNING") {
             Write-Host "  [!] $Message" -ForegroundColor Yellow
@@ -274,19 +288,19 @@ function Set-SafeReg {
 
             $actDisplay = if ($actual -is [System.Array]) { ($actual -join ",") } else { "$actual" }
             if (-not $isMatch) {
-                Write-Host "  [DEBUG][MISMATCH] $full expected=$expDisplay actual=$actDisplay (was=$curDisplay)" -ForegroundColor Red
-                Write-Log "DEBUG MISMATCH: $full expected=$expDisplay actual=$actDisplay (was=$curDisplay)" -Type "WARNING" -NoConsole
+                Write-Host (Get-AppText "  [DEBUG][MISMATCH] $full expected=$expDisplay actual=$actDisplay (was=$curDisplay)" -Zh "  [DEBUG][MISMATCH] $full 预期=$expDisplay 实际=$actDisplay（原值：$curDisplay）") -ForegroundColor Red
+                Write-Log (Get-AppText "DEBUG MISMATCH: $full expected=$expDisplay actual=$actDisplay (was=$curDisplay)" -Zh "DEBUG MISMATCH：$full 预期=$expDisplay 实际=$actDisplay（原值：$curDisplay）") -Type "WARNING" -NoConsole
             } else {
-                Write-Host "  [DEBUG][OK] $full = $actDisplay (was=$curDisplay)" -ForegroundColor DarkGreen
-                Write-Log "DEBUG OK: $full = $actDisplay (was=$curDisplay)" -Type "INFO" -NoConsole
+                Write-Host (Get-AppText "  [DEBUG][OK] $full = $actDisplay (was=$curDisplay)" -Zh "  [DEBUG][OK] $full = $actDisplay（原值：$curDisplay）") -ForegroundColor DarkGreen
+                Write-Log (Get-AppText "DEBUG OK: $full = $actDisplay (was=$curDisplay)" -Zh "DEBUG OK：$full = $actDisplay（原值：$curDisplay）") -Type "INFO" -NoConsole
             }
         }
     } catch {
         if ($script:IsDebugMode) {
-            Write-Host "  [DEBUG][FAIL] $full : $($_.Exception.Message)" -ForegroundColor Red
-            Write-Log "DEBUG FAIL: $full : $($_.Exception.Message)" -Type "ERROR" -NoConsole
+            Write-Host (Get-AppText "  [DEBUG][FAIL] $full : $($_.Exception.Message)" -Zh "  [DEBUG][FAIL] $full：$($_.Exception.Message)") -ForegroundColor Red
+            Write-Log (Get-AppText "DEBUG FAIL: $full : $($_.Exception.Message)" -Zh "DEBUG FAIL：$full：$($_.Exception.Message)") -Type "ERROR" -NoConsole
         } elseif (-not $Silent) {
-            Write-Log "Set-SafeReg failed: $full : $($_.Exception.Message)" -Type "ERROR" -NoConsole
+            Write-Log (Get-AppText "Set-SafeReg failed: $full : $($_.Exception.Message)" -Zh "Set-SafeReg 写入失败：$full：$($_.Exception.Message)") -Type "ERROR" -NoConsole
         }
     }
 }
@@ -303,7 +317,7 @@ function Remove-SafeReg {
         if ($null -eq $cur) { return }
         if ($script:IsPlanMode) {
             $script:PlanChangeCount++
-            Write-Host "  [PLAN-REMOVE] Value: $Path\$Name" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [PLAN-REMOVE] Value: $Path\$Name" -Zh "  [PLAN-REMOVE] 注册表值：$Path\$Name") -ForegroundColor Yellow
             return
         }
         if ($script:IsReadOnlyMode) { return }
@@ -317,27 +331,27 @@ function Remove-SafeReg {
         if ($children.Count -eq 0) { return }
         if ($script:IsPlanMode) {
             $script:PlanChangeCount += $children.Count
-            Write-Host "  [PLAN-PURGE] $($children.Count) subkey(s) under $Path" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [PLAN-PURGE] $($children.Count) subkey(s) under $Path" -Zh "  [PLAN-PURGE] 清理 $Path 下的 $($children.Count) 个子项") -ForegroundColor Yellow
             return
         }
         if ($script:IsReadOnlyMode) { return }
         $children | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         if ($script:IsDebugMode) {
             $rem = @(Get-ChildItem -Path $Path -ErrorAction SilentlyContinue).Count
-            Write-Host "  [DEBUG][PURGED-SUBKEYS] $Path (Removed: $($children.Count), Remaining: $rem)" -ForegroundColor $(if ($rem -eq 0) { "DarkGreen" } else { "Red" })
-            Write-Log "DEBUG PURGED-SUBKEYS: $Path (Removed: $($children.Count), Remaining: $rem)" -Type "INFO" -NoConsole
+            Write-Host (Get-AppText "  [DEBUG][PURGED-SUBKEYS] $Path (Removed: $($children.Count), Remaining: $rem)" -Zh "  [DEBUG][PURGED-SUBKEYS] $Path（已删除：$($children.Count)，剩余：$rem）") -ForegroundColor $(if ($rem -eq 0) { "DarkGreen" } else { "Red" })
+            Write-Log (Get-AppText "DEBUG PURGED-SUBKEYS: $Path (Removed: $($children.Count), Remaining: $rem)" -Zh "DEBUG PURGED-SUBKEYS：$Path（已删除：$($children.Count)，剩余：$rem）") -Type "INFO" -NoConsole
         }
     } else {
         if ($script:IsPlanMode) {
             $script:PlanChangeCount++
-            Write-Host "  [PLAN-REMOVE] Key: $Path" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [PLAN-REMOVE] Key: $Path" -Zh "  [PLAN-REMOVE] 注册表项：$Path") -ForegroundColor Yellow
             return
         }
         if ($script:IsReadOnlyMode) { return }
         Remove-Item -Path $Path -Recurse -Force -ErrorAction SilentlyContinue
         if ($script:IsDebugMode) {
             $exists = Test-Path $Path
-            Write-Host "  [DEBUG][PURGED-KEY] $Path (Deleted=$(-not $exists))" -ForegroundColor $(if (-not $exists) { "DarkGreen" } else { "Red" })
+            Write-Host (Get-AppText "  [DEBUG][PURGED-KEY] $Path (Deleted=$(-not $exists))" -Zh "  [DEBUG][PURGED-KEY] $Path（已删除=$(-not $exists)）") -ForegroundColor $(if (-not $exists) { "DarkGreen" } else { "Red" })
         }
     }
 }
@@ -345,11 +359,7 @@ function Remove-SafeReg {
 function Pause-User {
     if ($script:NoPause -or [System.Console]::IsInputRedirected -or (-not [Environment]::UserInteractive)) { return }
     Write-Host ""
-    if ($script:lang -eq "EN") {
-        Write-Host "  [>] Press ENTER to return..." -ForegroundColor Yellow
-    } else {
-        Write-Host "  [>] Tekan ENTER untuk kembali..." -ForegroundColor Yellow
-    }
+    Write-Host (Get-AppText "  [>] Press ENTER to return..." "  [>] Tekan ENTER untuk kembali..." "  [>] 按 Enter 键返回…") -ForegroundColor Yellow
     try {
         [void][System.Console]::ReadLine()
     } catch {
@@ -364,8 +374,8 @@ function Test-Administrator {
 }
 
 function Restart-Elevated {
-    Write-Host "`n  [!] Standby... Requesting Administrator elevation." -ForegroundColor Yellow
-    Write-Host "  [!] Click 'YES' on the UAC prompt to proceed." -ForegroundColor Yellow
+    Write-Host (Get-AppText "`n  [!] Standby... Requesting Administrator elevation." -Zh "`n  [!] 正在请求管理员权限，请稍候。") -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [!] Click 'YES' on the UAC prompt to proceed." -Zh "  [!] 请在用户账户控制（UAC）提示中选择「是」。") -ForegroundColor Yellow
 
     # Forward all active switches through elevation
     $forwardArgs = @()
@@ -392,7 +402,7 @@ function Restart-Elevated {
             if ($forwardArgs.Count -gt 0) { $cmdArgs += " " + ($forwardArgs -join " ") }
             Start-Process powershell -Verb RunAs -ArgumentList $cmdArgs
         } else {
-            Write-Host "  [-] Please run this script in an elevated Administrator PowerShell prompt." -ForegroundColor Red
+            Write-Host (Get-AppText "  [-] Please run this script in an elevated Administrator PowerShell prompt." -Zh "  [-] 请在以管理员身份运行的 PowerShell 中执行此脚本。") -ForegroundColor Red
             Pause-User
         }
     }
@@ -421,7 +431,7 @@ function Initialize-Log {
 
 if (-not (Test-Administrator) -and $script:skipElevationCheck -ne $true) {
     if ($script:IsReadOnlyMode) {
-        Write-Host "  [!] Running in read-only mode without elevation. Some HKLM reads may be limited." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Running in read-only mode without elevation. Some HKLM reads may be limited." -Zh "  [!] 当前以普通权限运行只读模式，可能无法读取部分 HKLM 注册表项。") -ForegroundColor Yellow
     } else {
         Restart-Elevated
     }
@@ -429,14 +439,14 @@ if (-not (Test-Administrator) -and $script:skipElevationCheck -ne $true) {
 Initialize-Log
 
 function Fix-RpcAuthn0x0000011b {
-    Write-Log "Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." -Zh "正在修复错误 0x0000011b（RpcAuthnLevelPrivacy）…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\System\CurrentControlSet\Control\Print" -Name RpcAuthnLevelPrivacyEnabled -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Log "Registry 0x0000011b successfully applied." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] RPC Authentication Level Privacy requirement disabled." -ForegroundColor Green
+        Write-Log (Get-AppText "Registry 0x0000011b successfully applied." -Zh "已应用错误 0x0000011b 的注册表修复。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] RPC Authentication Level Privacy requirement disabled." -Zh "  [+] 已关闭 RPC 身份验证级别隐私要求。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to patch 0x0000011b: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to patch 0x0000011b: $($_.Exception.Message)" -Zh "修复 0x0000011b 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
@@ -447,7 +457,7 @@ function Optimize-HostPrinters {
         Enforces standard 'winprint' processor and 'RAW' datatype for shared/dot-matrix printers.
         Neutralizes buggy Epson/Dot-matrix Language Monitors (EPSON SIDM BS64MonitorB) and locks LastServicedBuild.
     #>
-    Write-Log "Auditing and optimizing host shared printers (PrintProcessor / RAW)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Auditing and optimizing host shared printers (PrintProcessor / RAW)..." -Zh "正在检查并优化主机共享打印机（PrintProcessor / RAW）…") -Type "INFO" -NoConsole
     try {
         $printers = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue
         foreach ($prn in $printers) {
@@ -455,7 +465,7 @@ function Optimize-HostPrinters {
                 if ($prn.PrintProcessor -ne "winprint") {
                     try {
                         Set-Printer -Name $prn.Name -PrintProcessor "winprint" -ErrorAction SilentlyContinue
-                        Write-Log "Printer '$($prn.Name)' updated to PrintProcessor: winprint." -Type "SUCCESS" -NoConsole
+                        Write-Log (Get-AppText "Printer '$($prn.Name)' updated to PrintProcessor: winprint." -Zh "打印机「$($prn.Name)」的打印处理器已设为 winprint。") -Type "SUCCESS" -NoConsole
                     } catch {}
                 }
             }
@@ -477,7 +487,7 @@ function Optimize-HostPrinters {
                     if ($dName -match '(?i)(Epson|LX|LQ|FX|Dot|Generic|Receipt|POS|Matrix|Oki|Citizen)' -or ($dProp -and $dProp.Manufacturer -match '(?i)Epson')) {
                         if ($dProp -and [string]$dProp.Monitor -ne "") {
                             Set-SafeReg -Path $d.PSPath -Name "Monitor" -Value "" -Type String -Force
-                            Write-Log "Neutralized Language Monitor '$($dProp.Monitor)' on driver '$dName'." -Type "SUCCESS" -NoConsole
+                            Write-Log (Get-AppText "Neutralized Language Monitor '$($dProp.Monitor)' on driver '$dName'." -Zh "已停用驱动程序「$dName」的语言监视器「$($dProp.Monitor)」。") -Type "SUCCESS" -NoConsole
                         }
                         Set-SafeReg -Path $d.PSPath -Name "LastServicedBuild" -Value 30000 -Type DWord -Force
                     }
@@ -497,11 +507,10 @@ function Repair-Deep0x00000006AndV3Driver {
     [CmdletBinding()]
     param([switch]$Silent)
 
-    $isEN = ($script:lang -eq "EN")
-    Write-Log "Initiating Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Initiating Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers..." -Zh "正在启动针对错误 0x00000006 和 V3 驱动程序的十步修复…") -Type "INFO" -NoConsole
 
     if ($script:IsPlanMode) {
-        Write-Host "  [PLAN] Would execute 10-layer 0x00000006 handle & V3 driver remediation." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [PLAN] Would execute 10-layer 0x00000006 handle & V3 driver remediation." -Zh "  [PLAN] 将执行错误 0x00000006 的句柄和 V3 驱动程序十步修复。") -ForegroundColor Cyan
         return
     }
     if ($script:IsReadOnlyMode) { return }
@@ -509,7 +518,7 @@ function Repair-Deep0x00000006AndV3Driver {
     try {
         # --- LAYER 1: Terminate Spooler & Handle-Holding Helper Processes ---
         if ($script:IsDebugMode) {
-            Write-Host "  [DEBUG] Stopping spooler & terminating handle-locking helper processes..." -ForegroundColor DarkCyan
+            Write-Host (Get-AppText "  [DEBUG] Stopping spooler & terminating handle-locking helper processes..." -Zh "  [DEBUG] 正在停止打印后台处理服务，并结束占用句柄的辅助进程…") -ForegroundColor DarkCyan
         }
         try {
             Stop-Service -Name spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
@@ -642,7 +651,7 @@ function Repair-Deep0x00000006AndV3Driver {
                                     }
                                     if ($needCopy) {
                                         Copy-Item -Path $srcObj.FullName -Destination $dstFile -Force -ErrorAction SilentlyContinue
-                                        Write-Log "Restored native Win10 V3 driver file: $vf from DriverStore (was build $dstBuild)." -Type "SUCCESS" -NoConsole
+                                        Write-Log (Get-AppText "Restored native Win10 V3 driver file: $vf from DriverStore (was build $dstBuild)." -Zh "已从驱动程序存储还原 Windows 10 原生 V3 驱动程序文件 $vf（原版本号：$dstBuild）。") -Type "SUCCESS" -NoConsole
                                     }
                                 } catch {}
                             }
@@ -675,17 +684,17 @@ function Repair-Deep0x00000006AndV3Driver {
             Start-Service -Name spooler -ErrorAction SilentlyContinue
         }
 
-        Write-Log "Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers successfully executed." -Type "SUCCESS" -NoConsole
+        Write-Log (Get-AppText "Deep 10-Layer Repair for Error 0x00000006 & V3 Drivers successfully executed." -Zh "错误 0x00000006 和 V3 驱动程序的十步修复已完成。") -Type "SUCCESS" -NoConsole
         if (-not $Silent) {
-            Write-Host $(if ($isEN) { "  [+] Error 0x00000006 & V3 Driver 10-layer remediation applied successfully." } else { "  [+] Remediasi 10-lapisan Error 0x00000006 & Driver V3 berhasil diterapkan." }) -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] Error 0x00000006 & V3 Driver 10-layer remediation applied successfully." "  [+] Remediasi 10-lapisan Error 0x00000006 & Driver V3 berhasil diterapkan." "  [+] 错误 0x00000006 和 V3 驱动程序的十步修复已完成。") -ForegroundColor Green
         }
     } catch {
-        Write-Log "Repair-Deep0x00000006AndV3Driver exception: $($_.Exception.Message)" -Type "ERROR" -NoConsole
+        Write-Log (Get-AppText "Repair-Deep0x00000006AndV3Driver exception: $($_.Exception.Message)" -Zh "Repair-Deep0x00000006AndV3Driver 执行异常：$($_.Exception.Message)") -Type "ERROR" -NoConsole
     }
 }
 
 function Fix-Deep0x00000709 {
-    Write-Log "Deep fix 0x00000709 / 0x00000006 -- applying all RPC layers..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Deep fix 0x00000709 / 0x00000006 -- applying all RPC layers..." -Zh "正在为错误 0x00000709 和 0x00000006 应用各层 RPC 修复…") -Type "INFO" -NoConsole
     try {
         $rpcPath = "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
@@ -726,17 +735,17 @@ function Fix-Deep0x00000709 {
         Set-SafeReg -Path $lsaMSV -Name NtlmMinClientSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path $lsaMSV -Name NtlmMinServerSec -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
-        Write-Log "Fix-Deep0x00000709 complete. MUST also be executed on the HOST machine." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] All 0x00000709 and 0x00000006 layers applied." -ForegroundColor Green
-        Write-Host "  [!] IMPORTANT: Run this script on the HOST PC (the one connected to the printer)!" -ForegroundColor Red
+        Write-Log (Get-AppText "Fix-Deep0x00000709 complete. MUST also be executed on the HOST machine." -Zh "0x00000709 的深度修复已完成。也须在打印机主机上运行。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] All 0x00000709 and 0x00000006 layers applied." -Zh "  [+] 已应用 0x00000709 和 0x00000006 的全部修复。") -ForegroundColor Green
+        Write-Host (Get-AppText "  [!] IMPORTANT: Run this script on the HOST PC (the one connected to the printer)!" -Zh "  [!] 请务必在连接打印机的主机上也运行此脚本！") -ForegroundColor Red
     }
     catch {
-        Write-Log "Failed Deep 0x00000709 Fix: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed Deep 0x00000709 Fix: $($_.Exception.Message)" -Zh "深度修复 0x00000709 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-CrossSignedDriverPolicy {
-    Write-Log "Bypassing KB5089549 Cross-Signed Driver Enforcement (Audit Mode Disable)..." -Type "INFO"
+    Write-Log (Get-AppText "Bypassing KB5089549 Cross-Signed Driver Enforcement (Audit Mode Disable)..." -Zh "正在处理 KB5089549 的交叉签名驱动程序强制策略（禁用审核模式）…") -Type "INFO"
     try {
 
         $ciPath = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"
@@ -749,16 +758,16 @@ function Fix-CrossSignedDriverPolicy {
         if (-not (Test-Path $polPath)) { New-Item -Path $polPath -Force | Out-Null }
         Set-SafeReg -Path $polPath `
             -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Write-Log "Cross-signed driver enforcement set to permissive (post-KB5089549 fix)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] KB5089549 driver policy enforcement neutralized." -ForegroundColor Green
+        Write-Log (Get-AppText "Cross-signed driver enforcement set to permissive (post-KB5089549 fix)." -Zh "交叉签名驱动程序强制策略已调整为宽松模式（KB5089549 修复）。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] KB5089549 driver policy enforcement neutralized." -Zh "  [+] 已关闭 KB5089549 的驱动程序强制策略。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix cross-signed driver policy: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix cross-signed driver policy: $($_.Exception.Message)" -Zh "修复交叉签名驱动程序策略失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-HKCU-PrinterKeyPerms {
-    Write-Log "Fixing HKCU Windows registry key permissions for printer device write..." -Type "INFO"
+    Write-Log (Get-AppText "Fixing HKCU Windows registry key permissions for printer device write..." -Zh "正在修复用于写入打印设备的 HKCU 注册表项权限…") -Type "INFO"
     try {
 
         $regKey = "HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows"
@@ -786,16 +795,16 @@ function Fix-HKCU-PrinterKeyPerms {
             }
         }
 
-        Write-Log "HKCU & HKU Windows keys: Everyone (S-1-1-0) FullControl granted." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Registry permission fix applied (Everyone = FullControl on printer device keys)." -ForegroundColor Green
+        Write-Log (Get-AppText "HKCU & HKU Windows keys: Everyone (S-1-1-0) FullControl granted." -Zh "已授予 Everyone（S-1-1-0）对 HKCU 和 HKU 中 Windows 注册表项的完全控制权限。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Registry permission fix applied (Everyone = FullControl on printer device keys)." -Zh "  [+] 已修复注册表权限，Everyone 对打印设备注册表项拥有完全控制权限。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix HKCU printer key permissions: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix HKCU printer key permissions: $($_.Exception.Message)" -Zh "修复 HKCU 打印机注册表项权限失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Set-PostPatchTuesdayTask {
-    Write-Log "Deploying Post-Windows-Update Auto-Reapply & Logon Reconnect Tasks..." -Type "INFO"
+    Write-Log (Get-AppText "Deploying Post-Windows-Update Auto-Reapply & Logon Reconnect Tasks..." -Zh "正在部署 Windows 更新后重新应用设置和登录后重新连接的任务…") -Type "INFO"
     try {
         if (-not (Test-Path $script:backupDir)) {
             New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null
@@ -1030,16 +1039,16 @@ try {
             } catch {}
         }
 
-        Write-Log "Post-Windows-Update and Logon Reconnect tasks deployed successfully." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Lifecycle tasks deployed: Fixes & Private Network will re-apply cleanly on boot and logon." -ForegroundColor Green
+        Write-Log (Get-AppText "Post-Windows-Update and Logon Reconnect tasks deployed successfully." -Zh "Windows 更新后重应用及登录后重新连接的计划任务已部署。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Lifecycle tasks deployed: Fixes & Private Network will re-apply cleanly on boot and logon." -Zh "  [+] 计划任务已部署。启动和登录时将重新应用修复和专用网络配置。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Set-PostPatchTuesdayTask failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Set-PostPatchTuesdayTask failed: $($_.Exception.Message)" -Zh "部署更新后和登录时的计划任务失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-Discovery0x00000bc4 {
-    Write-Log "Bypassing Error 0x00000bc4 (No printers were found)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing Error 0x00000bc4 (No printers were found)..." -Zh "正在修复错误 0x00000bc4（找不到打印机）…") -Type "INFO" -NoConsole
     try {
         $path = "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -1051,16 +1060,16 @@ function Fix-Discovery0x00000bc4 {
         Set-SafeReg -Path $path -Name ForceSetup -Value 1 -Type DWord -Force -ErrorAction Stop
 
         Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
-        Write-Log "RPC Endpoint Mapper forced via Named Pipes & TCP." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] RPC printer discovery explicitly routed via Named Pipes." } else { "  [+] Penemuan printer RPC diarahkan melalui Named Pipes." }) -ForegroundColor Green
+        Write-Log (Get-AppText "RPC Endpoint Mapper forced via Named Pipes & TCP." -Zh "RPC 终结点映射程序已强制通过命名管道和 TCP 工作。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] RPC printer discovery explicitly routed via Named Pipes." "  [+] Penemuan printer RPC diarahkan melalui Named Pipes." "  [+] RPC 打印机发现已设为通过命名管道。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to bypass 0x00000bc4: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to bypass 0x00000bc4: $($_.Exception.Message)" -Zh "修复 0x00000bc4 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-NetworkServices {
-    Write-Log "Fixing Error 0x80070035 (Starting WSD, SMB, NetBIOS services)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Fixing Error 0x80070035 (Starting WSD, SMB, NetBIOS services)..." -Zh "正在修复错误 0x80070035，启动 WSD、SMB 和 NetBIOS 服务…") -Type "INFO" -NoConsole
     $services = @("nlasvc", "Dnscache", "LanmanServer", "LanmanWorkstation", "lmhosts", "fdPHost", "FDResPub", "SSDPSRV", "upnphost", "WdiSystemHost", "WdiServiceHost")
 
     foreach ($svc in $services) {
@@ -1069,15 +1078,15 @@ function Fix-NetworkServices {
             Start-Service -Name $svc -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
         }
         catch {
-            Write-Log "Warning: Unable to configure service $svc." -Type "WARNING"
+            Write-Log (Get-AppText "Warning: Unable to configure service $svc." -Zh "警告：无法配置服务 $svc。") -Type "WARNING"
         }
     }
-    Write-Log "Network & WSD services configured for auto-start." -Type "SUCCESS" -NoConsole
-    Write-Host $(if ($script:lang -eq "EN") { "  [+] Network & WSD discovery services configured for auto-start." } else { "  [+] Layanan jaringan & penemuan WSD telah dikonfigurasi untuk mulai otomatis." }) -ForegroundColor Green
+    Write-Log (Get-AppText "Network & WSD services configured for auto-start." -Zh "网络和 WSD 服务已设为自动启动。") -Type "SUCCESS" -NoConsole
+    Write-Host (Get-AppText "  [+] Network & WSD discovery services configured for auto-start." "  [+] Layanan jaringan & penemuan WSD telah dikonfigurasi untuk mulai otomatis." "  [+] 网络及 WSD 发现服务已设为自动启动。") -ForegroundColor Green
 }
 
 function Fix-CSR {
-    Write-Log "Disabling Client-Side Rendering (Error 0x000006d1)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Disabling Client-Side Rendering (Error 0x000006d1)..." -Zh "正在关闭客户端呈现（错误 0x000006d1）…") -Type "INFO" -NoConsole
     try {
         $path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -1092,25 +1101,25 @@ function Fix-CSR {
         if (-not $script:IsReadOnlyMode) {
             Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
         }
-        Write-Log "CSR successfully configured." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] Client-Side Rendering configured; Host and Client rendering aligned." } else { "  [+] Client-Side Rendering dikonfigurasi; Rendering Host dan Klien diselaraskan." }) -ForegroundColor Green
+        Write-Log (Get-AppText "CSR successfully configured." -Zh "已配置客户端呈现。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Client-Side Rendering configured; Host and Client rendering aligned." "  [+] Client-Side Rendering dikonfigurasi; Rendering Host dan Klien diselaraskan." "  [+] 已配置客户端呈现，主机与客户端的呈现方式已统一。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to configure CSR: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to configure CSR: $($_.Exception.Message)" -Zh "配置客户端呈现失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Reset-Spooler {
-    Write-Log "Terminating Print Spooler & Purging Queue..." -Type "INFO"
+    Write-Log (Get-AppText "Terminating Print Spooler & Purging Queue..." -Zh "正在停止打印后台处理服务并清除打印队列…") -Type "INFO"
     try {
         Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
 
-        Write-Log "Ensuring related processes (splwow64, printfilter) are terminated..." -Type "INFO"
+        Write-Log (Get-AppText "Ensuring related processes (splwow64, printfilter) are terminated..." -Zh "正在确保相关进程（splwow64、printfilter）已结束…") -Type "INFO"
         Get-Process -Name "printfilterpipelinesvc", "splwow64", "PrintIsolationHost", "E_SM*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
         Start-Sleep -Seconds 1
 
-        Write-Log "Purging stale print spool files..." -Type "INFO"
+        Write-Log (Get-AppText "Purging stale print spool files..." -Zh "正在清除残留的打印队列文件…") -Type "INFO"
         $spoolDir = "$env:SystemRoot\System32\Spool\Printers"
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
         Remove-Item -Path "$spoolDir\*" -Force -Recurse -ErrorAction SilentlyContinue
@@ -1121,16 +1130,16 @@ function Reset-Spooler {
         Set-Service spooler -StartupType Automatic -ErrorAction SilentlyContinue
         Start-Service spooler -ErrorAction Stop -WarningAction SilentlyContinue
 
-        Write-Log "Spooler successfully refreshed!" -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Print Spooler successfully purged and set to Automatic (Hard Reset)." -ForegroundColor Green
+        Write-Log (Get-AppText "Spooler successfully refreshed!" -Zh "打印后台处理服务已重置。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Print Spooler successfully purged and set to Automatic (Hard Reset)." -Zh "  [+] 已彻底重置打印后台处理服务、清除队列，并设为自动启动。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to reset Spooler: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to reset Spooler: $($_.Exception.Message)" -Zh "重置打印后台处理服务失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Enable-SMBGuest {
-    Write-Log "Enabling SMB Guest access (LanmanWorkstation & LanmanServer)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enabling SMB Guest access (LanmanWorkstation & LanmanServer)..." -Zh "正在启用 SMB 来宾访问（LanmanWorkstation 和 LanmanServer）…") -Type "INFO" -NoConsole
     try {
         $path = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -1140,16 +1149,16 @@ function Enable-SMBGuest {
         if (-not (Test-Path $pathServer)) { New-Item -Path $pathServer -Force | Out-Null }
         Set-SafeReg -Path $pathServer -Name EnableSecuritySignature -Value 0 -Type DWord -Force -ErrorAction Stop
 
-        Write-Log "Guest access enabled." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] SMB credential protection lowered to permit Guest access." -ForegroundColor Green
+        Write-Log (Get-AppText "Guest access enabled." -Zh "已启用来宾访问。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] SMB credential protection lowered to permit Guest access." -Zh "  [+] 已降低 SMB 凭据保护要求，以允许来宾访问。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to enable SMB Guest: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to enable SMB Guest: $($_.Exception.Message)" -Zh "启用 SMB 来宾访问失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Reset-Network {
-    Write-Log "Network stack cache & name resolution refresh..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Network stack cache & name resolution refresh..." -Zh "正在刷新网络堆栈及名称解析缓存…") -Type "INFO" -NoConsole
     try {
         $LASTEXITCODE = 0; ipconfig /flushdns > $null 2>&1
         Clear-DnsClientCache -ErrorAction SilentlyContinue
@@ -1157,16 +1166,16 @@ function Reset-Network {
         $LASTEXITCODE = 0; nbtstat -RR > $null 2>&1
         try { & net.exe use * /delete /y > $null 2>&1 } catch {}
 
-        Write-Log "Network resolution caches refreshed safely without kernel resets." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Network and DNS caches successfully flushed." -ForegroundColor Green
+        Write-Log (Get-AppText "Network resolution caches refreshed safely without kernel resets." -Zh "网络名称解析缓存已刷新，无需重置内核。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Network and DNS caches successfully flushed." -Zh "  [+] 已清除网络和 DNS 缓存。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to refresh network caches: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to refresh network caches: $($_.Exception.Message)" -Zh "刷新网络缓存失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Set-NetworkPrivate {
-    Write-Log "Mutating Network Profile (Public to Private, bypassing Domain)..." -Type "INFO"
+    Write-Log (Get-AppText "Mutating Network Profile (Public to Private, bypassing Domain)..." -Zh "正在将公用网络切换为专用网络，域网络不受影响…") -Type "INFO"
     try {
         $nla = Get-Service nlasvc -ErrorAction SilentlyContinue
         if ($nla -and $nla.Status -ne 'Running') { Start-Service nlasvc -ErrorAction SilentlyContinue }
@@ -1180,7 +1189,7 @@ function Set-NetworkPrivate {
                     $success = $true
                 }
                 catch {
-                    Write-Log "Failed to mutate profile $($netProf.InterfaceAlias)." -Type "WARNING"
+                    Write-Log (Get-AppText "Failed to mutate profile $($netProf.InterfaceAlias)." -Zh "无法修改网络配置 $($netProf.InterfaceAlias)。") -Type "WARNING"
                 }
             }
             elseif ($netProf.NetworkCategory -eq 'Private' -or $netProf.NetworkCategory -eq 'DomainAuthenticated') {
@@ -1189,46 +1198,46 @@ function Set-NetworkPrivate {
         }
 
         if ($success) {
-            Write-Log "Private network profile securely enforced." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Network enforced as Private; discovery blocks removed." -ForegroundColor Green
+            Write-Log (Get-AppText "Private network profile securely enforced." -Zh "已应用专用网络配置。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Network enforced as Private; discovery blocks removed." -Zh "  [+] 网络已设为专用，已解除网络发现限制。") -ForegroundColor Green
         }
     }
     catch {
-        Write-Log "Failed to mutate network profile: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to mutate network profile: $($_.Exception.Message)" -Zh "修改网络配置失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Disable-FastStartup {
-    Write-Log "Disabling Windows Fast Startup (Hiberboot)..." -Type "INFO"
+    Write-Log (Get-AppText "Disabling Windows Fast Startup (Hiberboot)..." -Zh "正在关闭 Windows 快速启动（Hiberboot）…") -Type "INFO"
     try {
         $pwrPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"
         if (-not (Test-Path $pwrPath)) { New-Item -Path $pwrPath -Force | Out-Null }
         Set-SafeReg -Path $pwrPath -Name "HiberbootEnabled" -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Log "Fast Startup disabled permanently." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] Windows Fast Startup disabled (prevents stale socket/driver hibernation)." } else { "  [+] Fast Startup dinonaktifkan (mencegah soket/spooler macet saat PC dinyalakan esok hari)." }) -ForegroundColor Green
+        Write-Log (Get-AppText "Fast Startup disabled permanently." -Zh "快速启动已关闭。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Windows Fast Startup disabled (prevents stale socket/driver hibernation)." "  [+] Fast Startup dinonaktifkan (mencegah soket/spooler macet saat PC dinyalakan esok hari)." "  [+] Windows 快速启动已关闭，以避免休眠后套接字或驱动程序状态异常。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to disable Fast Startup: $($_.Exception.Message)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to disable Fast Startup: $($_.Exception.Message)" -Zh "关闭快速启动失败：$($_.Exception.Message)") -Type "WARNING"
     }
 }
 
 function Disable-PasswordSharing {
-    Write-Log "Disabling Password Protected Sharing..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Disabling Password Protected Sharing..." -Zh "正在关闭密码保护的共享…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name limitblankpassworduse -Value 0 -Type DWord -Force -ErrorAction Stop
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name everyoneincludesanonymous -Value 1 -Type DWord -Force -ErrorAction Stop
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name restrictnullsessaccess -Value 0 -Type DWord -Force -ErrorAction Stop
 
-        Write-Log "Password Protected Sharing disabled." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Network shares opened (Everyone = Anonymous)." -ForegroundColor Green
+        Write-Log (Get-AppText "Password Protected Sharing disabled." -Zh "已关闭密码保护的共享。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Network shares opened (Everyone = Anonymous)." -Zh "  [+] 网络共享已允许匿名访问（Everyone = Anonymous）。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to disable password sharing: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to disable password sharing: $($_.Exception.Message)" -Zh "关闭密码保护的共享失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-NamedPipes {
-    Write-Log "Activating RPC Named Pipes..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Activating RPC Named Pipes..." -Zh "正在启用 RPC 命名管道…") -Type "INFO" -NoConsole
     try {
         $rpcPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
@@ -1248,24 +1257,25 @@ function Fix-NamedPipes {
         Set-SafeReg -Path $printPath -Name RpcOverTcp -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
 
         Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
-        Write-Log "Named Pipes activated." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] RPC Named Pipes pathway for print spooling corrected." } else { "  [+] Jalur RPC Named Pipes untuk print spooling berhasil diselaraskan." }) -ForegroundColor Green
+        Write-Log (Get-AppText "Named Pipes activated." -Zh "已启用命名管道。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] RPC Named Pipes pathway for print spooling corrected." "  [+] Jalur RPC Named Pipes untuk print spooling berhasil diselaraskan." "  [+] 已修复用于打印后台处理的 RPC 命名管道。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to mutate Named Pipes: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to mutate Named Pipes: $($_.Exception.Message)" -Zh "配置 RPC 命名管道失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Open-Firewall {
-    Write-Log "Opening Firewall for File & Printer Sharing..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Opening Firewall for File & Printer Sharing..." -Zh "正在设置防火墙以允许文件和打印机共享…") -Type "INFO" -NoConsole
     try {
         Enable-NetFirewallRule -Group "@FirewallAPI.dll,-28502" -ErrorAction SilentlyContinue | Out-Null
+        Enable-NetFirewallRule -Group "@FirewallAPI.dll,-32752" -ErrorAction SilentlyContinue | Out-Null
         Enable-NetFirewallRule -Group "@FirewallAPI.dll,-28509" -ErrorAction SilentlyContinue | Out-Null
         Enable-NetFirewallRule -DisplayGroup "*File*Printer*" -ErrorAction SilentlyContinue | Out-Null
         Enable-NetFirewallRule -DisplayGroup "*Network Discovery*" -ErrorAction SilentlyContinue | Out-Null
 
-        Write-Log "Firewall ports opened." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Windows Defender Firewall configured to permit Sharing." -ForegroundColor Green
+        Write-Log (Get-AppText "Firewall ports opened." -Zh "防火墙端口已开放。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Windows Defender Firewall configured to permit Sharing." -Zh "  [+] Windows Defender 防火墙已配置为允许共享。") -ForegroundColor Green
 
         # Ensure Inbound LocalSubnet rules for SMB and RPC are active regardless of profile fluctuations
         try {
@@ -1281,13 +1291,12 @@ function Open-Firewall {
         } catch {}
     }
     catch {
-        Write-Log "Failed to mutate Firewall rules: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to mutate Firewall rules: $($_.Exception.Message)" -Zh "修改防火墙规则失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Backup-Registry {
-    $isEN = ($script:lang -eq "EN")
-    Write-Log "Executing Printer Registry Backup..." -Type "INFO"
+    Write-Log (Get-AppText "Executing Printer Registry Backup..." -Zh "正在备份打印机相关注册表项…") -Type "INFO"
     try {
         if (-not (Test-Path $script:backupDir)) {
             New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null
@@ -1321,7 +1330,7 @@ function Backup-Registry {
                         Copy-Item -Path $outFile -Destination $origFile -Force -ErrorAction SilentlyContinue
                     }
                 } else {
-                    Write-Log "Warning: Failed to backup $($hive.Label) registry." -Type "WARNING"
+                    Write-Log (Get-AppText "Warning: Failed to backup $($hive.Label) registry." -Zh "警告：无法备份 $($hive.Label) 注册表项。") -Type "WARNING"
                 }
             } else {
                 $backupTotal--
@@ -1335,118 +1344,113 @@ function Backup-Registry {
             $missingList | Set-Content -Path $missingMarkerFile -Encoding UTF8 -Force -ErrorAction SilentlyContinue
         }
 
-        Write-Log "Backup completed ($backupCount/$backupTotal hives)." -Type "SUCCESS" -NoConsole
-        $statusMsg = if ($isEN) {
-            "  [+] Critical registry nodes backed up to $script:backupDir ($backupCount/$backupTotal hives)."
-        } else {
-            "  [+] Node registri penting berhasil dicadangkan ke $script:backupDir ($backupCount/$backupTotal node)."
-        }
+        Write-Log (Get-AppText "Backup completed ($backupCount/$backupTotal hives)." -Zh "备份已完成（$backupCount/$backupTotal 个注册表配置单元）。") -Type "SUCCESS" -NoConsole
+        $statusMsg = Get-AppText "  [+] Critical registry nodes backed up to $script:backupDir ($backupCount/$backupTotal hives)." "  [+] Node registri penting berhasil dicadangkan ke $script:backupDir ($backupCount/$backupTotal node)." "  [+] 关键注册表项已备份到 $script:backupDir（$backupCount/$backupTotal 个配置单元）。"
         Write-Host $statusMsg -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to backup registry: $($_.Exception.Message)" -Type "ERROR"
-        Write-Host $(if ($isEN) { "  [-] Failed to backup registry: $($_.Exception.Message)" } else { "  [-] Gagal mencadangkan registri: $($_.Exception.Message)" }) -ForegroundColor Red
+        Write-Log (Get-AppText "Failed to backup registry: $($_.Exception.Message)" -Zh "备份注册表失败：$($_.Exception.Message)") -Type "ERROR"
+        Write-Host (Get-AppText "  [-] Failed to backup registry: $($_.Exception.Message)" "  [-] Gagal mencadangkan registri: $($_.Exception.Message)" "  [-] 备份注册表失败：$($_.Exception.Message)") -ForegroundColor Red
     }
 }
 
 function Check-RPC {
-    Write-Log "Auditing RPC & DCOM service states..." -Type "INFO"
+    Write-Log (Get-AppText "Auditing RPC & DCOM service states..." -Zh "正在检查 RPC 和 DCOM 服务状态…") -Type "INFO"
     $rpc = Get-Service -Name RpcSs -ErrorAction SilentlyContinue
     if ($rpc -and $rpc.Status -ne 'Running') {
         Start-Service RpcSs -ErrorAction SilentlyContinue
-        Write-Host "  [*] RpcSs offline. Re-initializing service." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [*] RpcSs offline. Re-initializing service." -Zh "  [*] RpcSs 服务未运行，正在重新启动。") -ForegroundColor Yellow
     }
     elseif ($rpc) {
-        Write-Host "  [+] RpcSs operational." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] RpcSs operational." -Zh "  [+] RpcSs 服务运行正常。") -ForegroundColor Green
     }
 
     $dcom = Get-Service -Name DcomLaunch -ErrorAction SilentlyContinue
     if ($dcom -and $dcom.Status -ne 'Running') {
         Start-Service DcomLaunch -ErrorAction SilentlyContinue
-        Write-Host "  [*] DcomLaunch offline. Re-initializing service." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [*] DcomLaunch offline. Re-initializing service." -Zh "  [*] DcomLaunch 服务未运行，正在重新启动。") -ForegroundColor Yellow
     }
     elseif ($dcom) {
-        Write-Host "  [+] DcomLaunch operational." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] DcomLaunch operational." -Zh "  [+] DcomLaunch 服务运行正常。") -ForegroundColor Green
     }
 }
 
 function Run-SfcDism {
-    Write-Log "Initiating SFC and DISM sequences..." -Type "INFO"
-    Write-Host "`n  [!] STANDBY, this operation requires significant time..." -ForegroundColor Yellow
-    Write-Host "  [*] [1/2] SFC Scannow sequence executing..." -ForegroundColor Cyan
+    Write-Log (Get-AppText "Initiating SFC and DISM sequences..." -Zh "正在运行 SFC 和 DISM…") -Type "INFO"
+    Write-Host (Get-AppText "`n  [!] STANDBY, this operation requires significant time..." -Zh "`n  [!] 此操作需要较长时间，请稍候…") -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [*] [1/2] SFC Scannow sequence executing..." -Zh "  [*] [1/2] 正在运行 SFC Scannow…") -ForegroundColor Cyan
     & sfc /scannow
-    Write-Host "  [*] [2/2] DISM RestoreHealth sequence executing..." -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [2/2] DISM RestoreHealth sequence executing..." -Zh "  [*] [2/2] 正在运行 DISM RestoreHealth…") -ForegroundColor Cyan
     & dism /online /cleanup-image /restorehealth
-    Write-Log "SFC & DISM sequence completed." -Type "SUCCESS" -NoConsole
-    Write-Host "  [+] OS file integrity verification concluded." -ForegroundColor Green
+    Write-Log (Get-AppText "SFC & DISM sequence completed." -Zh "SFC 和 DISM 执行完毕。") -Type "SUCCESS" -NoConsole
+    Write-Host (Get-AppText "  [+] OS file integrity verification concluded." -Zh "  [+] 系统文件完整性检查已完成。") -ForegroundColor Green
 }
 
 function Manage-Drivers {
-    Write-Log "Launching Print Management Console..." -Type "INFO"
-    $isEN = ($script:lang -eq "EN")
+    Write-Log (Get-AppText "Launching Print Management Console..." -Zh "正在打开打印管理控制台…") -Type "INFO"
     $mscPath = "$env:SystemRoot\System32\printmanagement.msc"
     if (Test-Path $mscPath) {
-        Write-Host $(if ($isEN) { "  [*] Opening Windows Print Management Console (printmanagement.msc)..." } else { "  [*] Membuka Konsol Manajemen Cetak Windows (printmanagement.msc)..." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Opening Windows Print Management Console (printmanagement.msc)..." "  [*] Membuka Konsol Manajemen Cetak Windows (printmanagement.msc)..." "  [*] 正在打开 Windows 打印管理控制台（printmanagement.msc）…") -ForegroundColor Cyan
         Start-Process mmc -ArgumentList $mscPath -NoNewWindow
     } else {
-        Write-Host $(if ($isEN) { "  [*] Windows Home edition detected (printmanagement.msc is Pro/Server only)." } else { "  [*] Terdeteksi Windows Home Edition (printmanagement.msc hanya bawaan Pro/Server)." }) -ForegroundColor Yellow
-        Write-Host $(if ($isEN) { "  [*] Opening native Print Server Properties (Drivers, Ports, Forms)..." } else { "  [*] Membuka Properti Server Cetak bawaan Windows (Driver, Port, Formulir)..." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Windows Home edition detected (printmanagement.msc is Pro/Server only)." "  [*] Terdeteksi Windows Home Edition (printmanagement.msc hanya bawaan Pro/Server)." "  [*] 检测到 Windows 家庭版（printmanagement.msc 仅随专业版或服务器版提供）。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [*] Opening native Print Server Properties (Drivers, Ports, Forms)..." "  [*] Membuka Properti Server Cetak bawaan Windows (Driver, Port, Formulir)..." "  [*] 正在打开 Windows 打印服务器属性（驱动程序、端口、表单）…") -ForegroundColor Cyan
         Start-Process printui -ArgumentList '/s /t2' -NoNewWindow
     }
 }
 
 function Reset-SpoolerPerm {
-    Write-Log "Resetting Spooler directory ACL permissions..." -Type "INFO"
+    Write-Log (Get-AppText "Resetting Spooler directory ACL permissions..." -Zh "正在重置打印后台处理目录的访问控制权限…") -Type "INFO"
     try {
         $spoolDir = "$env:SystemRoot\System32\Spool\Printers"
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
         & icacls "$spoolDir" /reset /t /c /q > $null 2>&1
         & icacls "$spoolDir" /grant "*S-1-1-0:(OI)(CI)F" /T /C /Q > $null 2>&1
-        Write-Log "Spooler ACL reset & Everyone (S-1-1-0) grant complete." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Print queue directory permissions reset and granted to Everyone." -ForegroundColor Green
+        Write-Log (Get-AppText "Spooler ACL reset & Everyone (S-1-1-0) grant complete." -Zh "已重置打印后台处理目录权限，并向 Everyone（S-1-1-0）授权。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Print queue directory permissions reset and granted to Everyone." -Zh "  [+] 已重置打印队列目录权限，并授予 Everyone 访问权限。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to reset ACL: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to reset ACL: $($_.Exception.Message)" -Zh "重置访问控制权限失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Manage-SMB1 {
     Write-Host "`n  ======================================================================"
-    Write-Host "                 SMB 1.0 PROTOCOL MANAGEMENT (LEGACY)"
+    Write-Host (Get-AppText "                 SMB 1.0 PROTOCOL MANAGEMENT (LEGACY)" -Zh "                 SMB 1.0 协议管理（旧版）")
     Write-Host "  ======================================================================"
-    Write-Host "  [!] WARNING: SMB 1.0 is highly vulnerable to Ransomware vectors."
-    Write-Host "  [1] ENABLE SMB1 (Emergency) `n  [2] DISABLE SMB1 (Recommended)"
-    $smbopt = Read-Host "  Select Option (1/2)"
+    Write-Host (Get-AppText "  [!] WARNING: SMB 1.0 is highly vulnerable to Ransomware vectors." -Zh "  [!] 警告：SMB 1.0 容易受到勒索软件攻击。")
+    Write-Host (Get-AppText "  [1] ENABLE SMB1 (Emergency) `n  [2] DISABLE SMB1 (Recommended)" -Zh "  [1] 启用 SMB 1.0（应急）`n  [2] 禁用 SMB 1.0（推荐）")
+    $smbopt = Read-Host (Get-AppText "  Select Option (1/2)" -Zh "  请选择操作（1/2）")
     if ($smbopt -eq '1') {
         try {
-            Write-Log "Enabling SMB 1.0 Protocol..." -Type "INFO"
+            Write-Log (Get-AppText "Enabling SMB 1.0 Protocol..." -Zh "正在启用 SMB 1.0 协议…") -Type "INFO"
             Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-            Write-Host "  [+] SMB 1.0 Protocol enabled." -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] SMB 1.0 Protocol enabled." -Zh "  [+] SMB 1.0 协议已启用。") -ForegroundColor Green
         } catch {
-            Write-Log "Failed to enable SMB1: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to enable SMB1: $($_.Exception.Message)" -Zh "启用 SMB 1.0 失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
     if ($smbopt -eq '2') {
         try {
-            Write-Log "Disabling SMB 1.0 Protocol..." -Type "INFO"
+            Write-Log (Get-AppText "Disabling SMB 1.0 Protocol..." -Zh "正在禁用 SMB 1.0 协议…") -Type "INFO"
             Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-            Write-Host "  [+] SMB 1.0 Protocol successfully disabled for security." -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] SMB 1.0 Protocol successfully disabled for security." -Zh "  [+] SMB 1.0 协议已禁用。") -ForegroundColor Green
         } catch {
-            Write-Log "Failed to disable SMB1: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to disable SMB1: $($_.Exception.Message)" -Zh "禁用 SMB 1.0 失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Add-Credential {
-    Write-Host "`n  INJECT WINDOWS CREDENTIALS (USER & SYSTEM VAULT)"
-    $ip = Read-Host "  [?] Target IP/Hostname (e.g., 192.168.1.10)"
+    Write-Host (Get-AppText "`n  INJECT WINDOWS CREDENTIALS (USER & SYSTEM VAULT)" -Zh "`n  添加 Windows 凭据（用户和系统凭据库）")
+    $ip = Read-Host (Get-AppText "  [?] Target IP/Hostname (e.g., 192.168.1.10)" -Zh "  [?] 目标 IP 地址或主机名（例如 192.168.1.10）")
     if ($null -ne $ip) { $ip = $ip.Trim() }
-    $usr = Read-Host "  [?] Username on Target Host"
+    $usr = Read-Host (Get-AppText "  [?] Username on Target Host" -Zh "  [?] 目标主机上的用户名")
     if ($null -ne $usr) { $usr = $usr.Trim() }
-    $pass = Read-Host "  [?] Password on Target Host (Visible Text)"
+    $pass = Read-Host (Get-AppText "  [?] Password on Target Host (Visible Text)" -Zh "  [?] 目标主机上的密码（明文显示）")
 
     if (-not $ip -or -not $usr) {
-        Write-Host "  [-] Cancelled - target host and username are required." -ForegroundColor Red
+        Write-Host (Get-AppText "  [-] Cancelled - target host and username are required." -Zh "  [-] 已取消。目标主机和用户名为必填项。") -ForegroundColor Red
         return
     }
 
@@ -1466,7 +1470,7 @@ function Add-Credential {
         foreach ($t in $targets) {
             Start-Process -FilePath "cmdkey.exe" -ArgumentList "/add:$t", "/user:$usr", "/pass:`"$pass`"" -WindowStyle Hidden -Wait | Out-Null
         }
-        Write-Host "  [+] Credentials committed to Current User Vault ($($targets -join ', '))." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Credentials committed to Current User Vault ($($targets -join ', '))." -Zh "  [+] 已将凭据保存到当前用户的凭据库（$($targets -join ', ')）。") -ForegroundColor Green
 
         # 2. Commit to NT AUTHORITY\SYSTEM Vault (Crucial for Local Port UNC Spooler printing)
         foreach ($t in $targets) {
@@ -1480,46 +1484,46 @@ function Add-Credential {
                 & schtasks.exe /delete /tn $taskName /f > $null 2>&1
             }
         }
-        Write-Host "  [+] Credentials committed to NT AUTHORITY\SYSTEM Vault for Print Spooler." -ForegroundColor Green
-        Write-Log "Credentials injected for $($targets -join ', ') into User and SYSTEM vaults." -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Credentials committed to NT AUTHORITY\SYSTEM Vault for Print Spooler." -Zh "  [+] 已将凭据保存到打印后台处理服务使用的 NT AUTHORITY\SYSTEM 凭据库。") -ForegroundColor Green
+        Write-Log (Get-AppText "Credentials injected for $($targets -join ', ') into User and SYSTEM vaults." -Zh "已将 $($targets -join ', ') 的凭据保存到用户和 SYSTEM 凭据库。") -Type "SUCCESS" -NoConsole
         Start-Sleep -Seconds 1
     }
     catch {
-        Write-Log "Failed to inject credential: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to inject credential: $($_.Exception.Message)" -Zh "添加凭据失败：$($_.Exception.Message)") -Type "ERROR"
     }
     $pass = ""
 }
 
 function Clean-Credential {
-    Write-Host "`n  PURGE STALE WINDOWS CREDENTIALS"
-    & cmdkey /list | Select-String "Target:" | ForEach-Object { Write-Host "  $_" -ForegroundColor Cyan }
-    $del = Read-Host "`n  [?] Enter Target to purge (Leave blank to cancel)"
+    Write-Host (Get-AppText "`n  PURGE STALE WINDOWS CREDENTIALS" -Zh "`n  清除旧的 Windows 凭据")
+    & cmdkey /list | Select-String -Pattern '^\s*(?:Target|目标)\s*[:：]' | ForEach-Object { Write-Host "  $_" -ForegroundColor Cyan }
+    $del = Read-Host (Get-AppText "`n  [?] Enter Target to purge (Leave blank to cancel)" -Zh "`n  [?] 输入要清除的凭据目标（留空取消）")
     if ($del) {
         $del = $del -replace '(?i)^\s*Target:\s*', ''
         try {
             $proc = Start-Process -FilePath "cmdkey.exe" -ArgumentList "/delete:`"$del`"" -WindowStyle Hidden -Wait -PassThru
             if ($proc.ExitCode -eq 0) {
-                Write-Log "Credential $del purged." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Credential $del successfully purged." -ForegroundColor Green
+                Write-Log (Get-AppText "Credential $del purged." -Zh "已清除 $del 的凭据。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Credential $del successfully purged." -Zh "  [+] 已清除 $del 的凭据。") -ForegroundColor Green
             } else {
-                Write-Log "Failed to purge credential $del. Verify target name." -Type "ERROR"
-                Write-Host "  [-] Failed to purge credential $del. Verify target name." -ForegroundColor Red
+                Write-Log (Get-AppText "Failed to purge credential $del. Verify target name." -Zh "清除 $del 的凭据失败，请核对目标名称。") -Type "ERROR"
+                Write-Host (Get-AppText "  [-] Failed to purge credential $del. Verify target name." -Zh "  [-] 清除 $del 的凭据失败，请核对目标名称。") -ForegroundColor Red
             }
         }
         catch {
-            Write-Log "Failed to purge credential: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to purge credential: $($_.Exception.Message)" -Zh "清除凭据失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Start-Troubleshooter {
-    Write-Log "Executing native Windows Troubleshooter..." -Type "INFO"
+    Write-Log (Get-AppText "Executing native Windows Troubleshooter..." -Zh "正在打开 Windows 自带的疑难解答…") -Type "INFO"
     Start-Process msdt -ArgumentList '/id PrinterDiagnostic' -NoNewWindow
 }
 
 function Force-PrinterOnline {
-    Write-Log "Forcing Printer Online status..." -Type "INFO"
-    $pname = Read-Host "  [?] Input exact Printer Name (e.g., EPSON L120 Series)"
+    Write-Log (Get-AppText "Forcing Printer Online status..." -Zh "正在强制打印机联机…") -Type "INFO"
+    $pname = Read-Host (Get-AppText "  [?] Input exact Printer Name (e.g., EPSON L120 Series)" -Zh "  [?] 输入准确的打印机名称（例如 EPSON L120 Series）")
     if ($pname) {
         try {
             $safeName = $pname -replace "'", "''"
@@ -1527,27 +1531,26 @@ function Force-PrinterOnline {
             if ($prn) {
                 $prn.WorkOffline = $false
                 Set-CimInstance -InputObject $prn -ErrorAction Stop
-                Write-Log "Printer $pname state forced online." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Online enforcement command sent to $pname." -ForegroundColor Green
+                Write-Log (Get-AppText "Printer $pname state forced online." -Zh "已将打印机 $pname 强制设为联机。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Online enforcement command sent to $pname." -Zh "  [+] 已向 $pname 发送强制联机命令。") -ForegroundColor Green
             }
             else {
-                Write-Host "  [-] Printer $pname not detected on this system." -ForegroundColor Red
+                Write-Host (Get-AppText "  [-] Printer $pname not detected on this system." -Zh "  [-] 本机未检测到打印机 $pname。") -ForegroundColor Red
             }
         }
         catch {
-            Write-Log "Failed to force printer online status: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to force printer online status: $($_.Exception.Message)" -Zh "强制打印机联机失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Open-Services {
-    Write-Log "Launching Services.msc MMC snap-in..." -Type "INFO"
+    Write-Log (Get-AppText "Launching Services.msc MMC snap-in..." -Zh "正在打开 Windows 服务管理（services.msc）…") -Type "INFO"
     Start-Process services.msc
 }
 
 function Rollback-Registry {
-    $isEN = ($script:lang -eq "EN")
-    Write-Log "Restoring Registry from Backup..." -Type "INFO"
+    Write-Log (Get-AppText "Restoring Registry from Backup..." -Zh "正在从备份恢复注册表…") -Type "INFO"
     $restoreFiles = @(
         @{ File = "Print.reg"; OrigFile = "Print.orig.reg"; Label = "Print"; RegPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Print" },
         @{ File = "PrintersPolicy.reg"; OrigFile = "PrintersPolicy.orig.reg"; Label = "PrintersPolicy"; RegPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers" },
@@ -1592,58 +1595,59 @@ function Rollback-Registry {
                 if ($LASTEXITCODE -eq 0) {
                     $restoreCount++
                 } else {
-                    Write-Log "Warning: Failed to restore $($entry.Label)." -Type "WARNING"
-                    Write-Host $(if ($isEN) { "  [!] Failed to restore $($entry.Label) (permission or registry access error)." } else { "  [!] Gagal memulihkan $($entry.Label) (masalah izin atau akses registri)." }) -ForegroundColor Yellow
+                    Write-Log (Get-AppText "Warning: Failed to restore $($entry.Label)." -Zh "警告：无法恢复 $($entry.Label)。") -Type "WARNING"
+                    Write-Host (Get-AppText "  [!] Failed to restore $($entry.Label) (permission or registry access error)." "  [!] Gagal memulihkan $($entry.Label) (masalah izin atau akses registri)." "  [!] 无法恢复 $($entry.Label)（权限不足或访问注册表时出错）。") -ForegroundColor Yellow
                 }
             } elseif ($initiallyMissing -contains $entry.RegPath -or $entry.RegPath -like "HKLM:\SOFTWARE\Policies\*") {
                 if (Test-Path $entry.RegPath) {
                     Remove-Item -Path $entry.RegPath -Recurse -Force -ErrorAction SilentlyContinue
-                    Write-Host $(if ($isEN) { "  [+] Removed policy key created by fix: $($entry.Label)." } else { "  [+] Menghapus kunci kebijakan tambahan: $($entry.Label)." }) -ForegroundColor Green
+                    Write-Host (Get-AppText "  [+] Removed policy key created by fix: $($entry.Label)." "  [+] Menghapus kunci kebijakan tambahan: $($entry.Label)." "  [+] 已删除修复过程创建的策略项：$($entry.Label)。") -ForegroundColor Green
                 }
             } else {
-                Write-Host $(if ($isEN) { "  [*] Skipped $($entry.Label) (no backup file found)." } else { "  [*] Dilewati $($entry.Label) (file cadangan tidak ditemukan)." }) -ForegroundColor Cyan
+                Write-Host (Get-AppText "  [*] Skipped $($entry.Label) (no backup file found)." "  [*] Dilewati $($entry.Label) (file cadangan tidak ditemukan)." "  [*] 已跳过 $($entry.Label)（找不到备份文件）。") -ForegroundColor Cyan
             }
         }
 
         if ($restoreCount -gt 0) {
-            Write-Log "Registry rollback completed ($restoreCount files restored)." -Type "SUCCESS" -NoConsole
-            Write-Host $(if ($isEN) { "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." } else { "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." }) -ForegroundColor Green
-            Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler service to apply restored settings immediately..." } else { "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." }) -ForegroundColor Cyan
+            Write-Log (Get-AppText "Registry rollback completed ($restoreCount files restored)." -Zh "注册表回滚已完成，共恢复 $restoreCount 个文件。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." "  [+] 注册表回滚已完成，从 $script:backupDir 恢复了 $restoreCount 个文件。") -ForegroundColor Green
+            Write-Host (Get-AppText "  [*] Restarting Print Spooler service to apply restored settings immediately..." "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." "  [*] 正在重启打印后台处理服务，立即应用恢复的设置…") -ForegroundColor Cyan
             Reset-Spooler
         } else {
-            Write-Log "Registry rollback failed: 0 files restored." -Type "ERROR"
-            Write-Host $(if ($isEN) { "  [-] Registry rollback failed: No registry keys could be restored. Ensure you are running as Administrator." } else { "  [-] Pemulihan registri gagal: Tidak ada kunci yang berhasil dipulihkan. Pastikan Anda menjalankan sebagai Administrator." }) -ForegroundColor Red
+            Write-Log (Get-AppText "Registry rollback failed: 0 files restored." -Zh "注册表回滚失败，恢复文件数为 0。") -Type "ERROR"
+            Write-Host (Get-AppText "  [-] Registry rollback failed: No registry keys could be restored. Ensure you are running as Administrator." "  [-] Pemulihan registri gagal: Tidak ada kunci yang berhasil dipulihkan. Pastikan Anda menjalankan sebagai Administrator." "  [-] 注册表回滚失败，未能恢复任何注册表项。请确认已使用管理员权限运行。") -ForegroundColor Red
         }
     }
     else {
-        Write-Log "Rollback failed: No backup files detected in $script:backupDir." -Type "WARNING"
-        Write-Host $(if ($isEN) { "  [-] Failure: Backup files not detected in $script:backupDir." } else { "  [-] Gagal: File cadangan tidak ditemukan di $script:backupDir." }) -ForegroundColor Red
+        Write-Log (Get-AppText "Rollback failed: No backup files detected in $script:backupDir." -Zh "回滚失败。$script:backupDir 中未找到备份文件。") -Type "WARNING"
+        Write-Host (Get-AppText "  [-] Failure: Backup files not detected in $script:backupDir." "  [-] Gagal: File cadangan tidak ditemukan di $script:backupDir." "  [-] 在 $script:backupDir 中未找到备份文件。") -ForegroundColor Red
     }
 }
 
 function Disable-IPv6 {
-    Write-Log "Disabling IPv6 Stack..." -Type "INFO"
+    Write-Log (Get-AppText "Disabling IPv6 Stack..." -Zh "正在禁用 IPv6 网络堆栈…") -Type "INFO"
     try {
         $tcp6Path = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters"
         if (-not (Test-Path $tcp6Path)) { New-Item -Path $tcp6Path -Force | Out-Null }
         Set-SafeReg -Path $tcp6Path -Name DisabledComponents -Value 0xffffffff -Type DWord -Force -ErrorAction Stop
-        Write-Log "IPv6 disabled via registry change." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] IPv6 disabled to prevent routing conflicts. System reboot required." -ForegroundColor Green
+        Write-Log (Get-AppText "IPv6 disabled via registry change." -Zh "已通过注册表禁用 IPv6。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] IPv6 disabled to prevent routing conflicts. System reboot required." -Zh "  [+] 已禁用 IPv6 以避免路由冲突。需要重启系统。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to disable IPv6: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to disable IPv6: $($_.Exception.Message)" -Zh "禁用 IPv6 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Generate-HtmlLog {
-    Write-Log "Generating HTML Diagnostic Report..." -Type "INFO"
+    Write-Log (Get-AppText "Generating HTML Diagnostic Report..." -Zh "正在生成 HTML 诊断报告…") -Type "INFO"
     $htmlFile = "$script:backupDir\Report.html"
     $rawLog = Get-Content $script:logFile -Raw -ErrorAction SilentlyContinue
     $encodedLog = [System.Net.WebUtility]::HtmlEncode($rawLog)
     $htmlContent = @"
-<html>
+<html lang="$(Get-AppText 'en' 'en' 'zh-CN')">
 <head>
-    <title>Windows Printer Sharing Fix - Log</title>
+    <meta charset="utf-8">
+    <title>$(Get-AppText 'Windows Printer Sharing Fix - Log' -Zh 'Windows 打印机共享修复日志')</title>
     <style>
         body { font-family: 'Courier New', monospace; background: #0b0f19; color: #00ffcc; padding: 20px; }
         h1 { color: #ff0055; border-bottom: 2px solid #333; padding-bottom: 10px; }
@@ -1651,49 +1655,49 @@ function Generate-HtmlLog {
     </style>
 </head>
 <body>
-    <h1>Windows Printer Sharing Fix Diagnostics Report</h1>
-    <p>Generation Time: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | Target OS: $([System.Net.WebUtility]::HtmlEncode($script:productName))</p>
+    <h1>$(Get-AppText 'Windows Printer Sharing Fix Diagnostics Report' -Zh 'Windows 打印机共享修复诊断报告')</h1>
+    <p>$(Get-AppText 'Generation Time:' -Zh '生成时间：') $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $(Get-AppText 'Target OS:' -Zh '目标操作系统：') $([System.Net.WebUtility]::HtmlEncode($script:productName))</p>
     <pre>$encodedLog</pre>
 </body>
 </html>
 "@
     $htmlContent | Out-File $htmlFile -Encoding UTF8
-    Write-Log "HTML Log generated at $htmlFile." -Type "SUCCESS"
+    Write-Log (Get-AppText "HTML Log generated at $htmlFile." -Zh "HTML 日志已生成：$htmlFile。") -Type "SUCCESS"
     Start-Process $htmlFile
 }
 
 function Test-Connectivity {
     Write-Host "`n  ======================================================================"
-    Write-Host "                 PING & NETWORK PORT DIAGNOSTICS"
+    Write-Host (Get-AppText "                 PING & NETWORK PORT DIAGNOSTICS" -Zh "                 PING 与网络端口诊断")
     Write-Host "  ======================================================================"
-    $ip = Read-Host "  [?] Input Target IP/Hostname"
+    $ip = Read-Host (Get-AppText "  [?] Input Target IP/Hostname" -Zh "  [?] 输入目标 IP 地址或主机名")
     if (-not $ip -or $ip.Trim() -eq '') {
-        Write-Host "  [-] Cancelled - no input provided." -ForegroundColor Red
+        Write-Host (Get-AppText "  [-] Cancelled - no input provided." -Zh "  [-] 已取消，未输入目标地址。") -ForegroundColor Red
         return
     }
     $ip = $ip.Trim()
     if (Test-Connection $ip -Count 1 -Quiet) {
-        Write-Host "  [+] PING SUCCESS: Host $ip is reachable." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] PING SUCCESS: Host $ip is reachable." -Zh "  [+] PING 成功，主机 $ip 可达。") -ForegroundColor Green
 
         $port445 = Test-NetConnection $ip -Port 445 -WarningAction SilentlyContinue
-        if ($port445.TcpTestSucceeded) { Write-Host "  [+] PORT 445 (SMB): OPEN" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 445 (SMB): CLOSED (FIREWALL BLOCKED)" -ForegroundColor Red }
+        if ($port445.TcpTestSucceeded) { Write-Host (Get-AppText "  [+] PORT 445 (SMB): OPEN" -Zh "  [+] 445 端口（SMB）：开放") -ForegroundColor Green }
+        else { Write-Host (Get-AppText "  [-] PORT 445 (SMB): CLOSED (FIREWALL BLOCKED)" -Zh "  [-] 445 端口（SMB）：关闭（被防火墙阻止）") -ForegroundColor Red }
 
         $port135 = Test-NetConnection $ip -Port 135 -WarningAction SilentlyContinue
-        if ($port135.TcpTestSucceeded) { Write-Host "  [+] PORT 135 (RPC): OPEN" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 135 (RPC): CLOSED (FIREWALL BLOCKED)" -ForegroundColor Red }
+        if ($port135.TcpTestSucceeded) { Write-Host (Get-AppText "  [+] PORT 135 (RPC): OPEN" -Zh "  [+] 135 端口（RPC）：开放") -ForegroundColor Green }
+        else { Write-Host (Get-AppText "  [-] PORT 135 (RPC): CLOSED (FIREWALL BLOCKED)" -Zh "  [-] 135 端口（RPC）：关闭（被防火墙阻止）") -ForegroundColor Red }
     }
     else {
-        Write-Host "  [-] PING FAILED: Target Host unreachable or explicitly blocking ICMP." -ForegroundColor Red
-        Write-Host "  [*] Checking TCP ports 445 and 135 anyway..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [-] PING FAILED: Target Host unreachable or explicitly blocking ICMP." -Zh "  [-] PING 失败。目标主机不可达，或已禁止 ICMP。") -ForegroundColor Red
+        Write-Host (Get-AppText "  [*] Checking TCP ports 445 and 135 anyway..." -Zh "  [*] 继续检测 TCP 端口 445 和 135…") -ForegroundColor Cyan
 
         $port445 = Test-NetConnection $ip -Port 445 -WarningAction SilentlyContinue
-        if ($port445.TcpTestSucceeded) { Write-Host "  [+] PORT 445 (SMB): OPEN (Ping was blocked but host is alive)" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 445 (SMB): CLOSED" -ForegroundColor Red }
+        if ($port445.TcpTestSucceeded) { Write-Host (Get-AppText "  [+] PORT 445 (SMB): OPEN (Ping was blocked but host is alive)" -Zh "  [+] 445 端口（SMB）：开放（主机在线，但禁止 PING）") -ForegroundColor Green }
+        else { Write-Host (Get-AppText "  [-] PORT 445 (SMB): CLOSED" -Zh "  [-] 445 端口（SMB）：关闭") -ForegroundColor Red }
 
         $port135 = Test-NetConnection $ip -Port 135 -WarningAction SilentlyContinue
-        if ($port135.TcpTestSucceeded) { Write-Host "  [+] PORT 135 (RPC): OPEN (Ping was blocked but host is alive)" -ForegroundColor Green }
-        else { Write-Host "  [-] PORT 135 (RPC): CLOSED" -ForegroundColor Red }
+        if ($port135.TcpTestSucceeded) { Write-Host (Get-AppText "  [+] PORT 135 (RPC): OPEN (Ping was blocked but host is alive)" -Zh "  [+] 135 端口（RPC）：开放（主机在线，但禁止 PING）") -ForegroundColor Green }
+        else { Write-Host (Get-AppText "  [-] PORT 135 (RPC): CLOSED" -Zh "  [-] 135 端口（RPC）：关闭") -ForegroundColor Red }
     }
 }
 
@@ -1764,7 +1768,6 @@ function Find-RemoteSharedPrinters {
     )
     $cleanHost = $TargetHost.Trim().TrimStart('\')
     $results = @()
-    $isEN = ($script:lang -eq "EN")
 
     # Localhost / Local Machine optimization
     $isLocal = ($cleanHost -in @('127.0.0.1', 'localhost', '::1', $env:COMPUTERNAME))
@@ -1796,7 +1799,7 @@ function Find-RemoteSharedPrinters {
         return [PSCustomObject]@{
             Success  = $false
             Error    = "OFFLINE"
-            Message  = if ($isEN) { "Host '$cleanHost' is offline or blocking ports 445/135." } else { "Komputer '$cleanHost' offline atau memblokir port 445/135." }
+            Message  = (Get-AppText "Host '$cleanHost' is offline or blocking ports 445/135." "Komputer '$cleanHost' offline atau memblokir port 445/135." "主机「$cleanHost」离线，或阻止了 445/135 端口的连接。")
             Host     = $cleanHost
             Printers = @()
         }
@@ -1871,64 +1874,55 @@ function Invoke-PortMappingDirect {
     param(
         [Parameter(Mandatory=$true)][string]$UNCPath
     )
-    $isEN = ($script:lang -eq "EN")
     $cleanUNC = $UNCPath.Trim()
     if (-not $cleanUNC.StartsWith("\\")) {
         $cleanUNC = "\\$cleanUNC"
     }
 
     Write-Host ""
-    Write-Host $(if ($isEN) { "  [*] Mapping Local Port to: $cleanUNC..." } else { "  [*] Memetakan Port Lokal ke: $cleanUNC..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Mapping Local Port to: $cleanUNC..." "  [*] Memetakan Port Lokal ke: $cleanUNC..." "  [*] 正在将本地端口映射到 $cleanUNC…") -ForegroundColor Cyan
 
     $mapped = $false
     try {
         Add-PrinterPort -Name $cleanUNC -ErrorAction Stop
         $mapped = $true
-        Write-Log "Local Port created via API: $cleanUNC" -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($isEN) { "  [+] SUCCESS: Local Port created via Windows API!" } else { "  [+] BERHASIL: Port Lokal berhasil dibuat via API Windows!" }) -ForegroundColor Green
+        Write-Log (Get-AppText "Local Port created via API: $cleanUNC" -Zh "已通过 Windows API 创建本地端口：$cleanUNC") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] SUCCESS: Local Port created via Windows API!" "  [+] BERHASIL: Port Lokal berhasil dibuat via API Windows!" "  [+] 已通过 Windows API 创建本地端口。") -ForegroundColor Green
     } catch {
-        Write-Host $(if ($isEN) { "  [*] Standard method blocked by Windows. Deploying Registry Bypass..." } else { "  [*] Metode standar dicegah Windows. Menerapkan Bypass Registri..." }) -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [*] Standard method blocked by Windows. Deploying Registry Bypass..." "  [*] Metode standar dicegah Windows. Menerapkan Bypass Registri..." "  [*] Windows 阻止了常规方法。正在尝试通过注册表创建端口…") -ForegroundColor Yellow
         try {
             $portRegPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports"
             if (-not (Test-Path $portRegPath)) { New-Item -Path $portRegPath -Force | Out-Null }
             Set-SafeReg -Path $portRegPath -Name $cleanUNC -Value "" -Type String -Force -ErrorAction Stop
             $mapped = $true
-            Write-Log "Local Port created via Registry Injection: $cleanUNC" -Type "SUCCESS" -NoConsole
-            Write-Host $(if ($isEN) { "  [+] REGISTRY BYPASS SUCCESS! Port $cleanUNC is now registered." } else { "  [+] BYPASS REGISTRI BERHASIL! Port $cleanUNC sekarang terdaftar." }) -ForegroundColor Green
+            Write-Log (Get-AppText "Local Port created via Registry Injection: $cleanUNC" -Zh "已通过注册表创建本地端口：$cleanUNC") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] REGISTRY BYPASS SUCCESS! Port $cleanUNC is now registered." "  [+] BYPASS REGISTRI BERHASIL! Port $cleanUNC sekarang terdaftar." "  [+] 已通过注册表注册端口 $cleanUNC。") -ForegroundColor Green
         } catch {
-            Write-Log "Port injection failed: $($_.Exception.Message)" -Type "ERROR"
-            Write-Host $(if ($isEN) { "  [-] FAILED: Registry access locked down by Administrator/GPO." } else { "  [-] GAGAL: Akses registri terkunci oleh Administrator/GPO." }) -ForegroundColor Red
+            Write-Log (Get-AppText "Port injection failed: $($_.Exception.Message)" -Zh "写入端口设置失败：$($_.Exception.Message)") -Type "ERROR"
+            Write-Host (Get-AppText "  [-] FAILED: Registry access locked down by Administrator/GPO." "  [-] GAGAL: Akses registri terkunci oleh Administrator/GPO." "  [-] 创建失败，管理员或组策略限制了注册表访问。") -ForegroundColor Red
             return $false
         }
     }
 
     if ($mapped) {
-        Write-Host $(if ($isEN) { "  [*] Restarting Print Spooler to finalize new port..." } else { "  [*] Memulai ulang Print Spooler untuk mengaktifkan port..." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Restarting Print Spooler to finalize new port..." "  [*] Memulai ulang Print Spooler untuk mengaktifkan port..." "  [*] 正在重启打印后台处理服务，以应用新端口…") -ForegroundColor Cyan
         Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
         Start-Sleep -Milliseconds 800
 
         # Auto-copy UNC path to clipboard
         $copied = Copy-ToClipboard -Text $cleanUNC
         if ($copied) {
-            Write-Host $(if ($isEN) { "  [+] UNC Path copied to Clipboard! Ready to paste (Ctrl+V)." } else { "  [+] Jalur UNC berhasil disalin ke Clipboard! Siap ditempel (Ctrl+V)." }) -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] UNC Path copied to Clipboard! Ready to paste (Ctrl+V)." "  [+] Jalur UNC berhasil disalin ke Clipboard! Siap ditempel (Ctrl+V)." "  [+] UNC 路径已复制到剪贴板，可按 Ctrl+V 粘贴。") -ForegroundColor Green
         }
 
         Write-Host ""
         Write-Host ("=" * 86) -ForegroundColor Cyan
-        Write-Host $(if ($isEN) { "  [!] NEXT STEP TO CONNECT YOUR PRINTER:" } else { "  [!] LANGKAH SELANJUTNYA UNTUK MENGHUBUNGKAN PRINTER:" }) -ForegroundColor Yellow
-        if ($isEN) {
-            Write-Host "      1. Open 'Control Panel' -> 'Devices and Printers' (or run 'control printers')" -ForegroundColor White
-            Write-Host "      2. Click 'Add a printer' -> 'The printer that I want isn't listed'" -ForegroundColor White
-            Write-Host "      3. Select 'Add a local printer or network printer with manual settings'" -ForegroundColor White
-            Write-Host "      4. Choose 'Use an existing port' -> Select: $cleanUNC" -ForegroundColor Green
-            Write-Host "      5. Pick your printer brand and driver model -> Done!" -ForegroundColor White
-        } else {
-            Write-Host "      1. Buka 'Control Panel' -> 'Devices and Printers' (atau ketik 'control printers')" -ForegroundColor White
-            Write-Host "      2. Klik 'Add a printer' -> 'The printer that I want isn't listed'" -ForegroundColor White
-            Write-Host "      3. Pilih 'Add a local printer or network printer with manual settings'" -ForegroundColor White
-            Write-Host "      4. Pilih 'Use an existing port' -> Pilih port: $cleanUNC" -ForegroundColor Green
-            Write-Host "      5. Pilih merk printer dan tipe driver yang sesuai -> Selesai!" -ForegroundColor White
-        }
+        Write-Host (Get-AppText "  [!] NEXT STEP TO CONNECT YOUR PRINTER:" "  [!] LANGKAH SELANJUTNYA UNTUK MENGHUBUNGKAN PRINTER:" "  [!] 接下来请按以下步骤连接打印机：") -ForegroundColor Yellow
+        Write-Host (Get-AppText "      1. Open 'Control Panel' -> 'Devices and Printers' (or run 'control printers')" "      1. Buka 'Control Panel' -> 'Devices and Printers' (atau ketik 'control printers')" "      1. 打开「控制面板」→「设备和打印机」（或运行 control printers）") -ForegroundColor White
+        Write-Host (Get-AppText "      2. Click 'Add a printer' -> 'The printer that I want isn't listed'" "      2. Klik 'Add a printer' -> 'The printer that I want isn't listed'" "      2. 选择「添加打印机」→「我需要的打印机不在列表中」") -ForegroundColor White
+        Write-Host (Get-AppText "      3. Select 'Add a local printer or network printer with manual settings'" "      3. Pilih 'Add a local printer or network printer with manual settings'" "      3. 选择「通过手动设置添加本地打印机或网络打印机」") -ForegroundColor White
+        Write-Host (Get-AppText "      4. Choose 'Use an existing port' -> Select: $cleanUNC" "      4. Pilih 'Use an existing port' -> Pilih port: $cleanUNC" "      4. 选择「使用现有的端口」，然后选择 $cleanUNC") -ForegroundColor Green
+        Write-Host (Get-AppText "      5. Pick your printer brand and driver model -> Done!" "      5. Pilih merk printer dan tipe driver yang sesuai -> Selesai!" "      5. 选择打印机厂商和驱动程序型号，完成设置。") -ForegroundColor White
         Write-Host ("=" * 86) -ForegroundColor Cyan
         return $true
     }
@@ -1940,28 +1934,18 @@ function Select-RemotePrinterInteractive {
         [string]$ActionName = "",
         [bool]$ReturnUNCImmediately = $false
     )
-    $isEN = ($script:lang -eq "EN")
 
     $headerSuffix = if ($ActionName) { " ($ActionName)" } else { "" }
     Write-Host "`n  ======================================================================"
-    Write-Host $(if ($isEN) { "               REMOTE NETWORK PRINTER DISCOVERY$headerSuffix" } else { "               PINDAI & TEMUKAN PRINTER JARINGAN REAL-TIME$headerSuffix" })
+    Write-Host (Get-AppText "               REMOTE NETWORK PRINTER DISCOVERY$headerSuffix" "               PINDAI & TEMUKAN PRINTER JARINGAN REAL-TIME$headerSuffix" "               发现远程网络打印机$headerSuffix")
     Write-Host "  ======================================================================"
     Write-Host ""
-    if ($isEN) {
-        Write-Host "  SELECT DISCOVERY MODE:" -ForegroundColor Cyan
-        Write-Host "  [1] Scan Specific Computer by IP or Hostname (e.g. 192.168.1.10)" -ForegroundColor Green
-        Write-Host "  [2] Auto-Detect Active Computers on Local Network (LAN Neighborhood)" -ForegroundColor White
-        Write-Host "  [B] Back" -ForegroundColor Cyan
-        Write-Host ""
-        $mode = Read-Host "  Select mode [1-2, B]"
-    } else {
-        Write-Host "  PILIH METODE PEMINDAIAN:" -ForegroundColor Cyan
-        Write-Host "  [1] Pindai Komputer Tertentu via IP atau Hostname (contoh: 192.168.1.10)" -ForegroundColor Green
-        Write-Host "  [2] Pindai Otomatis Komputer Aktif di Jaringan Lokal (LAN Neighborhood)" -ForegroundColor White
-        Write-Host "  [B] Kembali" -ForegroundColor Cyan
-        Write-Host ""
-        $mode = Read-Host "  Pilih mode [1-2, B]"
-    }
+    Write-Host (Get-AppText "  SELECT DISCOVERY MODE:" "  PILIH METODE PEMINDAIAN:" "  请选择扫描方式：") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [1] Scan Specific Computer by IP or Hostname (e.g. 192.168.1.10)" "  [1] Pindai Komputer Tertentu via IP atau Hostname (contoh: 192.168.1.10)" "  [1] 按 IP 地址或主机名扫描指定计算机（例如 192.168.1.10）") -ForegroundColor Green
+    Write-Host (Get-AppText "  [2] Auto-Detect Active Computers on Local Network (LAN Neighborhood)" "  [2] Pindai Otomatis Komputer Aktif di Jaringan Lokal (LAN Neighborhood)" "  [2] 自动查找局域网中的在线计算机") -ForegroundColor White
+    Write-Host (Get-AppText "  [B] Back" "  [B] Kembali" "  [B] 返回") -ForegroundColor Cyan
+    Write-Host ""
+    $mode = Read-Host (Get-AppText "  Select mode [1-2, B]" "  Pilih mode [1-2, B]" "  请选择扫描方式 [1-2, B]")
 
     if ($null -eq $mode) { return $null }
     $mode = $mode.Trim()
@@ -1970,19 +1954,19 @@ function Select-RemotePrinterInteractive {
     $targetHost = ""
     if ($mode -eq '2') {
         Write-Host ""
-        Write-Host $(if ($isEN) { "  [*] Discovering active neighbor hosts on local subnet..." } else { "  [*] Mendeteksi komputer aktif di jaringan lokal..." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Discovering active neighbor hosts on local subnet..." "  [*] Mendeteksi komputer aktif di jaringan lokal..." "  [*] 正在发现本地子网中的在线主机…") -ForegroundColor Cyan
         $activeHosts = Get-LANActiveHosts
         if (-not $activeHosts -or $activeHosts.Count -eq 0) {
-            Write-Host $(if ($isEN) { "  [-] No active neighbors found in ARP cache. Please enter IP manually." } else { "  [-] Tidak ada komputer tetangga terdeteksi di cache. Silakan masukkan IP manual." }) -ForegroundColor Yellow
-            $targetHost = Read-Host $(if ($isEN) { "  [?] Target IP/Hostname" } else { "  [?] IP/Hostname Target" })
+            Write-Host (Get-AppText "  [-] No active neighbors found in ARP cache. Please enter IP manually." "  [-] Tidak ada komputer tetangga terdeteksi di cache. Silakan masukkan IP manual." "  [-] ARP 缓存中未找到在线主机。请手动输入 IP 地址。") -ForegroundColor Yellow
+            $targetHost = Read-Host (Get-AppText "  [?] Target IP/Hostname" "  [?] IP/Hostname Target" "  [?] 目标 IP 地址或主机名")
         } else {
-            Write-Host $(if ($isEN) { "  [>] Detected Active Network Computers:" } else { "  [>] Komputer Jaringan yang Terdeteksi Aktif:" }) -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [>] Detected Active Network Computers:" "  [>] Komputer Jaringan yang Terdeteksi Aktif:" "  [>] 已发现以下在线计算机：") -ForegroundColor Yellow
             for ($i = 0; $i -lt $activeHosts.Count; $i++) {
                 $h = $activeHosts[$i]
                 Write-Host "      [$($i+1)] $h" -ForegroundColor White
             }
             Write-Host ""
-            $hChoice = Read-Host $(if ($isEN) { "  Select host [1-$($activeHosts.Count)] or enter custom IP" } else { "  Pilih komputer [1-$($activeHosts.Count)] atau ketik IP lain" })
+            $hChoice = Read-Host (Get-AppText "  Select host [1-$($activeHosts.Count)] or enter custom IP" "  Pilih komputer [1-$($activeHosts.Count)] atau ketik IP lain" "  选择主机 [1-$($activeHosts.Count)] 或输入其他 IP 地址")
             if (-not $hChoice) { return $null }
             if ($hChoice -match '^\d+$' -and [int]$hChoice -ge 1 -and [int]$hChoice -le $activeHosts.Count) {
                 $targetHost = $activeHosts[[int]$hChoice - 1]
@@ -1991,38 +1975,38 @@ function Select-RemotePrinterInteractive {
             }
         }
     } else {
-        $targetHost = Read-Host $(if ($isEN) { "  [?] Target Host IP or Hostname (e.g. 192.168.1.10 or SERVER-PC)" } else { "  [?] Alamat IP atau Hostname Target (contoh: 192.168.1.10 atau SERVER-PC)" })
+        $targetHost = Read-Host (Get-AppText "  [?] Target Host IP or Hostname (e.g. 192.168.1.10 or SERVER-PC)" "  [?] Alamat IP atau Hostname Target (contoh: 192.168.1.10 atau SERVER-PC)" "  [?] 输入目标主机的 IP 地址或主机名（例如 192.168.1.10 或 SERVER-PC）")
     }
 
     if ([string]::IsNullOrWhiteSpace($targetHost)) {
-        Write-Host $(if ($isEN) { "  [-] Cancelled - empty target host." } else { "  [-] Dibatalkan - input komputer kosong." }) -ForegroundColor Red
+        Write-Host (Get-AppText "  [-] Cancelled - empty target host." "  [-] Dibatalkan - input komputer kosong." "  [-] 已取消，未输入目标主机。") -ForegroundColor Red
         return $null
     }
 
     $cleanHost = $targetHost.Trim().TrimStart('\')
     Write-Host ""
-    Write-Host $(if ($isEN) { "  [*] Performing real-time reachability check on $cleanHost..." } else { "  [*] Memeriksa ketersediaan real-time komputer $cleanHost..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Performing real-time reachability check on $cleanHost..." "  [*] Memeriksa ketersediaan real-time komputer $cleanHost..." "  [*] 正在检测能否连接到 $cleanHost…") -ForegroundColor Cyan
 
     $scanResult = Find-RemoteSharedPrinters -TargetHost $cleanHost
     if (-not $scanResult.Success) {
-        Write-Host $(if ($isEN) { "  [-] HOST UNREACHABLE: Target '$cleanHost' is offline or blocking SMB/RPC." } else { "  [-] KOMPUTER TIDAK TERJANGKAU: Komputer '$cleanHost' offline atau memblokir SMB/RPC." }) -ForegroundColor Red
-        Write-Host $(if ($isEN) { "  [!] Make sure the target computer is powered on and connected to the same network." } else { "  [!] Pastikan komputer target hidup dan terhubung ke jaringan Wi-Fi/LAN yang sama." }) -ForegroundColor Yellow
-        Write-Log "Scan-RemotePrinter: $cleanHost unreachable." -Type "ERROR"
+        Write-Host (Get-AppText "  [-] HOST UNREACHABLE: Target '$cleanHost' is offline or blocking SMB/RPC." "  [-] KOMPUTER TIDAK TERJANGKAU: Komputer '$cleanHost' offline atau memblokir SMB/RPC." "  [-] 目标主机「$cleanHost」不可达，可能离线或阻止了 SMB/RPC 连接。") -ForegroundColor Red
+        Write-Host (Get-AppText "  [!] Make sure the target computer is powered on and connected to the same network." "  [!] Pastikan komputer target hidup dan terhubung ke jaringan Wi-Fi/LAN yang sama." "  [!] 请确认目标计算机已开机，且连接到同一网络。") -ForegroundColor Yellow
+        Write-Log (Get-AppText "Scan-RemotePrinter: $cleanHost unreachable." -Zh "远程打印机扫描：无法连接到 $cleanHost。") -Type "ERROR"
         return $null
     }
 
     $printers = $scanResult.Printers
     if (-not $printers -or $printers.Count -eq 0) {
-        Write-Host $(if ($isEN) { "  [+] Host '$cleanHost' is ONLINE, but NO shared printers were detected." } else { "  [+] Komputer '$cleanHost' ONLINE, namun TIDAK ADA printer yang sedang dibagikan." }) -ForegroundColor Yellow
-        Write-Host $(if ($isEN) { "  [!] Ensure 'Share this printer' is enabled in Printer Properties on $cleanHost." } else { "  [!] Pastikan opsi 'Share this printer' sudah dicentang di Komputer $cleanHost." }) -ForegroundColor Yellow
-        Write-Log "Scan-RemotePrinter: $cleanHost online but no shared printers." -Type "WARNING"
+        Write-Host (Get-AppText "  [+] Host '$cleanHost' is ONLINE, but NO shared printers were detected." "  [+] Komputer '$cleanHost' ONLINE, namun TIDAK ADA printer yang sedang dibagikan." "  [+] 主机「$cleanHost」在线，但未发现共享打印机。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Ensure 'Share this printer' is enabled in Printer Properties on $cleanHost." "  [!] Pastikan opsi 'Share this printer' sudah dicentang di Komputer $cleanHost." "  [!] 请确认 $cleanHost 上的打印机属性已勾选「共享这台打印机」。") -ForegroundColor Yellow
+        Write-Log (Get-AppText "Scan-RemotePrinter: $cleanHost online but no shared printers." -Zh "远程打印机扫描：$cleanHost 在线，但未发现共享打印机。") -Type "WARNING"
         return $null
     }
 
-    Write-Host $(if ($isEN) { "  [+] Host '$cleanHost' is ONLINE! Found $($printers.Count) shared printer(s):" } else { "  [+] Komputer '$cleanHost' ONLINE! Ditemukan $($printers.Count) printer yang dibagikan:" }) -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] Host '$cleanHost' is ONLINE! Found $($printers.Count) shared printer(s):" "  [+] Komputer '$cleanHost' ONLINE! Ditemukan $($printers.Count) printer yang dibagikan:" "  [+] 主机「$cleanHost」在线，发现 $($printers.Count) 台共享打印机：") -ForegroundColor Green
     Write-Host ""
     Write-Host ("=" * 96) -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "   [#]  PRINTER NAME             SHARE NAME        UNC PATH                             STATUS" } else { "   [#]  NAMA PRINTER             NAMA SHARE        JALUR UNC LENGKAP                    STATUS" }) -ForegroundColor Yellow
+    Write-Host (Get-AppText "   [#]  PRINTER NAME             SHARE NAME        UNC PATH                             STATUS" "   [#]  NAMA PRINTER             NAMA SHARE        JALUR UNC LENGKAP                    STATUS" "   [#]  打印机名称            共享名            UNC 路径                             状态") -ForegroundColor Yellow
     Write-Host ("-" * 96) -ForegroundColor Cyan
 
     for ($i = 0; $i -lt $printers.Count; $i++) {
@@ -2031,14 +2015,14 @@ function Select-RemotePrinterInteractive {
         $pName = if ($p.Name.Length -gt 23) { $p.Name.Substring(0, 20) + "..." } else { $p.Name.PadRight(24) }
         $sName = if ($p.ShareName.Length -gt 16) { $p.ShareName.Substring(0, 13) + "..." } else { $p.ShareName.PadRight(17) }
         $uPath = if ($p.UNCPath.Length -gt 35) { $p.UNCPath.Substring(0, 32) + "..." } else { $p.UNCPath.PadRight(36) }
-        $statusStr = "[ONLINE]"
+        $statusStr = (Get-AppText '[ONLINE]' -Zh '[在线]')
         Write-Host "   $num $pName $sName $uPath " -NoNewline -ForegroundColor White
         Write-Host "$statusStr" -ForegroundColor Green
     }
     Write-Host ("=" * 96) -ForegroundColor Cyan
     Write-Host ""
 
-    Write-Host $(if ($isEN) { "  Select printer number [1-$($printers.Count)], or 'B' to return: " } else { "  Pilih nomor printer [1-$($printers.Count)], atau 'B' untuk kembali: " }) -NoNewline -ForegroundColor Yellow
+    Write-Host (Get-AppText "  Select printer number [1-$($printers.Count)], or 'B' to return: " "  Pilih nomor printer [1-$($printers.Count)], atau 'B' untuk kembali: " "  请选择打印机编号 [1-$($printers.Count)]，或按 B 返回： ") -NoNewline -ForegroundColor Yellow
     $pick = Read-Host
     if ($null -eq $pick) { return $null }
     $pick = $pick.Trim()
@@ -2051,9 +2035,9 @@ function Select-RemotePrinterInteractive {
         # Automatically copy to Clipboard
         $copied = Copy-ToClipboard -Text $selectedUNC
         Write-Host ""
-        Write-Host $(if ($isEN) { "  [+] SELECTED PRINTER: $selectedUNC" } else { "  [+] PRINTER DIPILIH: $selectedUNC" }) -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] SELECTED PRINTER: $selectedUNC" "  [+] PRINTER DIPILIH: $selectedUNC" "  [+] 已选择打印机：$selectedUNC") -ForegroundColor Green
         if ($copied) {
-            Write-Host $(if ($isEN) { "  [+] UNC Path auto-copied! (Ready to paste / Ctrl+V anywhere)" } else { "  [+] Jalur UNC berhasil disalin otomatis! (Siap ditempel / Ctrl+V di mana saja)" }) -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] UNC Path auto-copied! (Ready to paste / Ctrl+V anywhere)" "  [+] Jalur UNC berhasil disalin otomatis! (Siap ditempel / Ctrl+V di mana saja)" "  [+] UNC 路径已自动复制，按 Ctrl+V 粘贴。") -ForegroundColor Green
         }
 
         if ($ReturnUNCImmediately) {
@@ -2062,12 +2046,12 @@ function Select-RemotePrinterInteractive {
 
         # Provide quick action menu
         Write-Host ""
-        Write-Host $(if ($isEN) { "  CHOOSE QUICK ACTION:" } else { "  PILIHAN TINDAKAN CEPAT:" }) -ForegroundColor Cyan
-        Write-Host $(if ($isEN) { "  [1] Map as Local Port directly (Bypass Error 0x00000709) - Zero Typing!" } else { "  [1] Langsung Petakan ke Port Lokal (Bypass Error 0x00000709) - Tanpa Ketik!" }) -ForegroundColor Green
-        Write-Host $(if ($isEN) { "  [2] Open Windows 'Devices and Printers' Wizard (control printers)" } else { "  [2] Buka Wizard Tambah Printer Windows (control printers)" }) -ForegroundColor White
-        Write-Host $(if ($isEN) { "  [B] Done & Return to Menu" } else { "  [B] Selesai & Kembali ke Menu" }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  CHOOSE QUICK ACTION:" "  PILIHAN TINDAKAN CEPAT:" "  请选择后续操作：") -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [1] Map as Local Port directly (Bypass Error 0x00000709) - Zero Typing!" "  [1] Langsung Petakan ke Port Lokal (Bypass Error 0x00000709) - Tanpa Ketik!" "  [1] 直接映射为本地端口（绕过错误 0x00000709）") -ForegroundColor Green
+        Write-Host (Get-AppText "  [2] Open Windows 'Devices and Printers' Wizard (control printers)" "  [2] Buka Wizard Tambah Printer Windows (control printers)" "  [2] 打开 Windows「设备和打印机」（control printers）") -ForegroundColor White
+        Write-Host (Get-AppText "  [B] Done & Return to Menu" "  [B] Selesai & Kembali ke Menu" "  [B] 完成并返回菜单") -ForegroundColor Cyan
         Write-Host ""
-        $act = Read-Host $(if ($isEN) { "  Select action [1-2, B]" } else { "  Pilih tindakan [1-2, B]" })
+        $act = Read-Host (Get-AppText "  Select action [1-2, B]" "  Pilih tindakan [1-2, B]" "  请选择操作 [1-2, B]")
         if ($act -eq '1') {
             Invoke-PortMappingDirect -UNCPath $selectedUNC
         } elseif ($act -eq '2') {
@@ -2075,64 +2059,63 @@ function Select-RemotePrinterInteractive {
         }
         return $selectedUNC
     } else {
-        Write-Host $(if ($isEN) { "  [-] Invalid printer number." } else { "  [-] Nomor printer tidak valid." }) -ForegroundColor Red
+        Write-Host (Get-AppText "  [-] Invalid printer number." "  [-] Nomor printer tidak valid." "  [-] 打印机编号无效。") -ForegroundColor Red
         return $null
     }
 }
 
 function Scan-RemotePrinter {
-    Select-RemotePrinterInteractive -ActionName "Discovery" -ReturnUNCImmediately $false | Out-Null
+    Select-RemotePrinterInteractive -ActionName (Get-AppText 'Discovery' -Zh '扫描') -ReturnUNCImmediately $false | Out-Null
 }
 
 function Remote-SpoolerReset {
     Write-Host "`n  ======================================================================"
-    Write-Host "               REMOTE PRINT SPOOLER RESET"
+    Write-Host (Get-AppText "               REMOTE PRINT SPOOLER RESET" -Zh "               重置远程打印后台处理服务")
     Write-Host "  ======================================================================"
-    Write-Host "  [!] Requires admin access on the remote machine." -ForegroundColor Yellow
-    $target = Read-Host "  [?] Target hostname or IP (e.g., 192.168.1.10)"
-    if (-not $target) { Write-Host "  [-] Cancelled - empty input." -ForegroundColor Red; return }
+    Write-Host (Get-AppText "  [!] Requires admin access on the remote machine." -Zh "  [!] 需要目标计算机上的管理员权限。") -ForegroundColor Yellow
+    $target = Read-Host (Get-AppText "  [?] Target hostname or IP (e.g., 192.168.1.10)" -Zh "  [?] 目标主机名或 IP 地址（例如 192.168.1.10）")
+    if (-not $target) { Write-Host (Get-AppText "  [-] Cancelled - empty input." -Zh "  [-] 已取消，未输入目标地址。") -ForegroundColor Red; return }
 
-    Write-Log "Remote Spooler Reset targeting: $target" -Type "INFO"
+    Write-Log (Get-AppText "Remote Spooler Reset targeting: $target" -Zh "正在重置 $target 上的打印后台处理服务。") -Type "INFO"
     try {
-        Write-Host "  [*] Pinging $target..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Pinging $target..." -Zh "  [*] 正在 PING $target…") -ForegroundColor Cyan
         if (-not (Test-Connection $target -Count 1 -Quiet)) {
-            Write-Host "  [-] Host unreachable. Check network and firewall." -ForegroundColor Red
-            Write-Log "Remote-SpoolerReset: $target unreachable." -Type "ERROR"
+            Write-Host (Get-AppText "  [-] Host unreachable. Check network and firewall." -Zh "  [-] 主机不可达，请检查网络和防火墙。") -ForegroundColor Red
+            Write-Log (Get-AppText "Remote-SpoolerReset: $target unreachable." -Zh "无法连接到 $target，未重置远程打印后台处理服务。") -Type "ERROR"
             return
         }
-        Write-Host "  [+] Host reachable." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Host reachable." -Zh "  [+] 主机可达。") -ForegroundColor Green
 
-        Write-Host "  [*] Stopping Spooler on $target..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Stopping Spooler on $target..." -Zh "  [*] 正在停止 $target 上的打印后台处理服务…") -ForegroundColor Cyan
         $null = & sc.exe \\$target stop spooler 2>&1
         Start-Sleep -Seconds 3
 
-        Write-Host "  [*] Starting Spooler on $target..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Starting Spooler on $target..." -Zh "  [*] 正在启动 $target 上的打印后台处理服务…") -ForegroundColor Cyan
         $null = & sc.exe \\$target start spooler 2>&1
         Start-Sleep -Seconds 2
 
         $queryResult = & sc.exe \\$target query spooler 2>&1
         if ($queryResult -match 'RUNNING') {
-            Write-Log "Remote Spooler on $target restarted successfully." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Print Spooler on $target is now RUNNING." -ForegroundColor Green
+            Write-Log (Get-AppText "Remote Spooler on $target restarted successfully." -Zh "已重启 $target 上的打印后台处理服务。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Print Spooler on $target is now RUNNING." -Zh "  [+] $target 上的打印后台处理服务正在运行。") -ForegroundColor Green
         } else {
-            Write-Log "Remote Spooler on $target may not have restarted. Check manually." -Type "WARNING"
-            Write-Host "  [!] Spooler state uncertain. Verify manually on $target." -ForegroundColor Yellow
+            Write-Log (Get-AppText "Remote Spooler on $target may not have restarted. Check manually." -Zh "$target 上的打印后台处理服务可能未重启，请手动检查。") -Type "WARNING"
+            Write-Host (Get-AppText "  [!] Spooler state uncertain. Verify manually on $target." -Zh "  [!] 无法确认服务状态，请在 $target 上手动检查。") -ForegroundColor Yellow
         }
     } catch {
-        Write-Log "Remote-SpoolerReset failed: $($_.Exception.Message)" -Type "ERROR"
-        Write-Host "  [-] Failed: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "  [!] Ensure admin shares (C$) and RPC (port 135/445) are accessible." -ForegroundColor Yellow
+        Write-Log (Get-AppText "Remote-SpoolerReset failed: $($_.Exception.Message)" -Zh "重置远程打印后台处理服务失败：$($_.Exception.Message)") -Type "ERROR"
+        Write-Host (Get-AppText "  [-] Failed: $($_.Exception.Message)" -Zh "  [-] 操作失败：$($_.Exception.Message)") -ForegroundColor Red
+        Write-Host (Get-AppText "  [!] Ensure admin shares (C$) and RPC (port 135/445) are accessible." -Zh "  [!] 请确认可以访问管理共享（C$）和 RPC（端口 135/445）。") -ForegroundColor Yellow
     }
 }
 
 function Log-Manager {
-    Write-Log "Launching Log Manager via Notepad..." -Type "INFO"
+    Write-Log (Get-AppText "Launching Log Manager via Notepad..." -Zh "正在用记事本打开日志…") -Type "INFO"
     notepad $script:logFile
 }
 
 function Print-Migration {
-    $isEN = ($script:lang -eq "EN")
-    Write-Log "Launching PrintBRM migration utility..." -Type "INFO"
+    Write-Log (Get-AppText "Launching PrintBRM migration utility..." -Zh "正在启动 PrintBRM 打印迁移工具…") -Type "INFO"
 
     $brmPath = Join-Path $env:SystemRoot "System32\spool\tools\PrintBrm.exe"
     if (-not (Test-Path $brmPath)) {
@@ -2140,41 +2123,41 @@ function Print-Migration {
     }
 
     if (-not (Test-Path $brmPath)) {
-        Write-Log "PrintBrm.exe not detected on this system." -Type "ERROR"
-        Write-Host $(if ($isEN) { "  [-] ERROR: Print Migration utility (PrintBrm.exe) is missing." } else { "  [-] ERROR: Utilitas migrasi printer (PrintBrm.exe) tidak ditemukan." }) -ForegroundColor Red
-        Write-Host $(if ($isEN) { "  [!] NOTE: This feature is typically only available in Windows Pro, Enterprise, or Server editions." } else { "  [!] CATATAN: Fitur ini umumnya hanya tersedia pada edisi Windows Pro, Enterprise, atau Server." }) -ForegroundColor Yellow
-        Write-Host "  [!] OS: $script:productName" -ForegroundColor Cyan
+        Write-Log (Get-AppText "PrintBrm.exe not detected on this system." -Zh "本机未找到 PrintBrm.exe。") -Type "ERROR"
+        Write-Host (Get-AppText "  [-] ERROR: Print Migration utility (PrintBrm.exe) is missing." "  [-] ERROR: Utilitas migrasi printer (PrintBrm.exe) tidak ditemukan." "  [-] 找不到打印迁移工具（PrintBrm.exe）。") -ForegroundColor Red
+        Write-Host (Get-AppText "  [!] NOTE: This feature is typically only available in Windows Pro, Enterprise, or Server editions." "  [!] CATATAN: Fitur ini umumnya hanya tersedia pada edisi Windows Pro, Enterprise, atau Server." "  [!] 此功能通常仅在 Windows 专业版、企业版或服务器版中提供。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] OS: $script:productName" -Zh "  [!] 操作系统：$script:productName") -ForegroundColor Cyan
         return
     }
 
     $toolsDir = Split-Path $brmPath -Parent
-    Write-Host $(if ($isEN) { "  [*] Launching PrintBrm.exe in a persistent command prompt window..." } else { "  [*] Membuka PrintBrm.exe di jendela Command Prompt terpisah..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Launching PrintBrm.exe in a persistent command prompt window..." "  [*] Membuka PrintBrm.exe di jendela Command Prompt terpisah..." "  [*] 正在独立的命令提示符窗口中打开 PrintBrm.exe…") -ForegroundColor Cyan
     try {
         Start-Process cmd.exe -ArgumentList "/k cd /d `"$toolsDir`" & title PrintBRM Migration Utility & `"$brmPath`" /?"
-        Write-Log "PrintBRM prompt launched successfully." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($isEN) { "  [+] PrintBRM prompt successfully launched! You can now execute backup/restore commands." } else { "  [+] Jendela PrintBRM berhasil dibuka! Anda dapat menjalankan perintah backup/restore printer." }) -ForegroundColor Green
+        Write-Log (Get-AppText "PrintBRM prompt launched successfully." -Zh "PrintBRM 命令提示符窗口已打开。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] PrintBRM prompt successfully launched! You can now execute backup/restore commands." "  [+] Jendela PrintBRM berhasil dibuka! Anda dapat menjalankan perintah backup/restore printer." "  [+] PrintBRM 窗口已打开，现在可以运行备份和还原命令。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to launch PrintBRM: $($_.Exception.Message)" -Type "ERROR"
-        Write-Host $(if ($isEN) { "  [-] Failed to launch PrintBRM: $($_.Exception.Message)" } else { "  [-] Gagal membuka PrintBRM: $($_.Exception.Message)" }) -ForegroundColor Red
+        Write-Log (Get-AppText "Failed to launch PrintBRM: $($_.Exception.Message)" -Zh "启动 PrintBRM 失败：$($_.Exception.Message)") -Type "ERROR"
+        Write-Host (Get-AppText "  [-] Failed to launch PrintBRM: $($_.Exception.Message)" "  [-] Gagal membuka PrintBRM: $($_.Exception.Message)" "  [-] 启动 PrintBRM 失败：$($_.Exception.Message)") -ForegroundColor Red
     }
 }
 
 function Uninstall-Printer {
-    $up = Read-Host "`n  [?] Input exact name of the printer to forcefully uninstall"
+    $up = Read-Host (Get-AppText "`n  [?] Input exact name of the printer to forcefully uninstall" -Zh "`n  [?] 输入要强制卸载的准确打印机名称")
     if ($up) {
         try {
             & printui.exe /dl /n "$up"
-            Write-Log "Uninstall command issued for $up." -Type "SUCCESS"
+            Write-Log (Get-AppText "Uninstall command issued for $up." -Zh "已发出卸载 $up 的命令。") -Type "SUCCESS"
         }
         catch {
-            Write-Log "Failed to uninstall $up : $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to uninstall $up : $($_.Exception.Message)" -Zh "卸载 $up 失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Fix-SMBSigning {
-    Write-Log "Disabling SMB Signing enforcement & Mutual Auth..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Disabling SMB Signing enforcement & Mutual Auth..." -Zh "正在关闭 SMB 强制签名和相互身份验证…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name RequireSecuritySignature -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -2199,29 +2182,29 @@ function Fix-SMBSigning {
             }
         } catch {}
 
-        Write-Log "SMB Signing enforcement disabled." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] SMB Signature requirements dropped (Resolves Win 11 NAS/Legacy connectivity)." -ForegroundColor Green
+        Write-Log (Get-AppText "SMB Signing enforcement disabled." -Zh "已关闭 SMB 强制签名。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] SMB Signature requirements dropped (Resolves Win 11 NAS/Legacy connectivity)." -Zh "  [+] 已关闭 SMB 签名要求，以解决 Windows 11 与 NAS 或旧设备的连接问题。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to disable SMB signing: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to disable SMB signing: $($_.Exception.Message)" -Zh "关闭 SMB 签名失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-UWPPrinting {
-    Write-Log "Bypassing UWP AppContainer Isolation for Microsoft Edge..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing UWP AppContainer Isolation for Microsoft Edge..." -Zh "正在为 Microsoft Edge 配置 UWP AppContainer 隔离豁免…") -Type "INFO" -NoConsole
     try {
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.windows.printdialog_cw5n1h2txyewy" 2>&1 | Out-Null
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.microsoftedge_8wekyb3d8bbwe" 2>&1 | Out-Null
-        Write-Log "Loopback Isolation explicit exemption granted." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Loopback network isolation for Edge and UWP Apps disabled." -ForegroundColor Green
+        Write-Log (Get-AppText "Loopback Isolation explicit exemption granted." -Zh "已添加环回隔离豁免。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Loopback network isolation for Edge and UWP Apps disabled." -Zh "  [+] 已关闭 Edge 和 UWP 应用的环回网络隔离。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to bypass UWP Loopback: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to bypass UWP Loopback: $($_.Exception.Message)" -Zh "为 UWP 配置环回豁免失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-mDNS {
-    Write-Log "Enabling mDNS & LLMNR discovery protocols..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enabling mDNS & LLMNR discovery protocols..." -Zh "正在启用 mDNS 和 LLMNR 发现协议…") -Type "INFO" -NoConsole
     try {
         $dnsPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
         if (-not (Test-Path $dnsPath)) { New-Item -Path $dnsPath -Force | Out-Null }
@@ -2231,16 +2214,16 @@ function Fix-mDNS {
         if (-not (Test-Path $dnsCachePath)) { New-Item -Path $dnsCachePath -Force | Out-Null }
         Set-SafeReg -Path $dnsCachePath -Name EnableMDNS -Value 1 -Type DWord -Force -ErrorAction Stop
 
-        Write-Log "mDNS/LLMNR protocols activated." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] mDNS/LLMNR protocols activated." -ForegroundColor Green
+        Write-Log (Get-AppText "mDNS/LLMNR protocols activated." -Zh "已启用 mDNS 和 LLMNR 协议。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] mDNS/LLMNR protocols activated." -Zh "  [+] 已启用 mDNS 和 LLMNR 协议。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to configure mDNS: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to configure mDNS: $($_.Exception.Message)" -Zh "配置 mDNS 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Enable-WSDDiscovery {
-    Write-Log "Enabling WSD (Web Services on Devices) Discovery Services..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enabling WSD (Web Services on Devices) Discovery Services..." -Zh "正在启用 WSD（设备 Web 服务）发现服务…") -Type "INFO" -NoConsole
     $wsdServices = @("fdPHost", "FDResPub", "SSDPSRV", "upnphost")
     foreach ($s in $wsdServices) {
         try {
@@ -2248,12 +2231,12 @@ function Enable-WSDDiscovery {
             Start-Service -Name $s -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null
         } catch {}
     }
-    Write-Log "WSD discovery services (fdPHost, FDResPub, SSDPSRV) activated." -Type "SUCCESS" -NoConsole
-    Write-Host $(if ($script:lang -eq "EN") { "  [+] WSD & Network Discovery services successfully enabled." } else { "  [+] Layanan penemuan WSD & jaringan berhasil diaktifkan." }) -ForegroundColor Green
+    Write-Log (Get-AppText "WSD discovery services (fdPHost, FDResPub, SSDPSRV) activated." -Zh "已启用 WSD 发现服务（fdPHost、FDResPub、SSDPSRV）。") -Type "SUCCESS" -NoConsole
+    Write-Host (Get-AppText "  [+] WSD & Network Discovery services successfully enabled." "  [+] Layanan penemuan WSD & jaringan berhasil diaktifkan." "  [+] 已启用 WSD 和网络发现服务。") -ForegroundColor Green
 }
 
 function Fix-WSDFirewall {
-    Write-Log "Ensuring WSD (3702) & mDNS (5353) Ports are unconditionally open..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Ensuring WSD (3702) & mDNS (5353) Ports are unconditionally open..." -Zh "正在开放 WSD（3702）和 mDNS（5353）所用端口…") -Type "INFO" -NoConsole
     try {
         Remove-NetFirewallRule -DisplayName "Printer WSD (UDP 3702 Inbound)" -ErrorAction SilentlyContinue | Out-Null
         Remove-NetFirewallRule -DisplayName "Printer mDNS (UDP 5353 Inbound)" -ErrorAction SilentlyContinue | Out-Null
@@ -2261,59 +2244,59 @@ function Fix-WSDFirewall {
         New-NetFirewallRule -DisplayName "Printer WSD (UDP 3702 Inbound)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 3702 -ErrorAction SilentlyContinue | Out-Null
         New-NetFirewallRule -DisplayName "Printer mDNS (UDP 5353 Inbound)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -ErrorAction SilentlyContinue | Out-Null
 
-        Write-Log "WSD Firewall rules successfully updated." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] UDP Ports 3702 and 5353 explicitly opened in Firewall." -ForegroundColor Green
+        Write-Log (Get-AppText "WSD Firewall rules successfully updated." -Zh "已更新 WSD 防火墙规则。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] UDP Ports 3702 and 5353 explicitly opened in Firewall." -Zh "  [+] 已在防火墙中开放 UDP 端口 3702 和 5353。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to configure WSD Firewall: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to configure WSD Firewall: $($_.Exception.Message)" -Zh "配置 WSD 防火墙规则失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-LSAProtection {
-    Write-Log "Downgrading LSA Protection (Permitting legacy authentication)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Downgrading LSA Protection (Permitting legacy authentication)..." -Zh "正在降低 LSA 保护级别，以允许旧版身份验证…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name RunAsPPL -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Log "LSA PPL enforcement downgraded." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] LSA Protection downgraded." -ForegroundColor Green
+        Write-Log (Get-AppText "LSA PPL enforcement downgraded." -Zh "已降低 LSA 受保护进程（PPL）的强制保护级别。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] LSA Protection downgraded." -Zh "  [+] 已降低 LSA 保护级别。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-LSAProtection failed: $($_.Exception.Message) (May be enforced by Secure Boot or Credential Guard)" -Type "WARNING"
-        Write-Host "  [!] LSA Protection could not be changed - system security policy may be enforcing it." -ForegroundColor Yellow
+        Write-Log (Get-AppText "Fix-LSAProtection failed: $($_.Exception.Message) (May be enforced by Secure Boot or Credential Guard)" -Zh "修改 LSA 保护失败：$($_.Exception.Message)（可能由安全启动或凭据保护强制实施）") -Type "WARNING"
+        Write-Host (Get-AppText "  [!] LSA Protection could not be changed - system security policy may be enforcing it." -Zh "  [!] 无法修改 LSA 保护，系统安全策略可能强制实施了该设置。") -ForegroundColor Yellow
     }
 }
 
 function Fix-SAC {
-    Write-Log "Bypassing Smart App Control (SAC) for print driver injection..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing Smart App Control (SAC) for print driver injection..." -Zh "正在为加载打印驱动程序处理智能应用控制（SAC）限制…") -Type "INFO" -NoConsole
     try {
         $ciConfig = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"
         if (-not (Test-Path $ciConfig)) { New-Item -Path $ciConfig -Force | Out-Null }
         Set-SafeReg -Path $ciConfig -Name "VerifiedAndReputablePolicyState" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Write-Log "SAC active bypass deployed." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Smart App Control bypassed." -ForegroundColor Green
+        Write-Log (Get-AppText "SAC active bypass deployed." -Zh "已应用智能应用控制调整。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Smart App Control bypassed." -Zh "  [+] 已绕过智能应用控制限制。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-SAC failed: $($_.Exception.Message)" -Type "WARNING"
-        Write-Host "  [!] SAC bypass failed - may require manual change in Windows Security settings." -ForegroundColor Yellow
+        Write-Log (Get-AppText "Fix-SAC failed: $($_.Exception.Message)" -Zh "调整智能应用控制失败：$($_.Exception.Message)") -Type "WARNING"
+        Write-Host (Get-AppText "  [!] SAC bypass failed - may require manual change in Windows Security settings." -Zh "  [!] 未能绕过智能应用控制，可能需要在 Windows 安全中心手动调整。") -ForegroundColor Yellow
     }
 }
 
 function Fix-IPPSharing {
-    Write-Log "Enabling Internet Printing Protocol (IPP & Mopria)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enabling Internet Printing Protocol (IPP & Mopria)..." -Zh "正在启用 Internet 打印协议（IPP 和 Mopria）…") -Type "INFO" -NoConsole
     try {
         if ((Get-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-Features" -ErrorAction SilentlyContinue)) {
             Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-Features" -NoRestart -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null | Out-Null
             Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-InternetPrinting-Client" -NoRestart -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null | Out-Null
-            Write-Log "IPP Foundation successfully enabled." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Windows Feature: Internet Printing Client activated." -ForegroundColor Green
+            Write-Log (Get-AppText "IPP Foundation successfully enabled." -Zh "已启用 IPP 基础组件。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Windows Feature: Internet Printing Client activated." -Zh "  [+] 已启用 Windows 的「Internet 打印客户端」功能。") -ForegroundColor Green
         }
     }
     catch {
-        Write-Log "Failed to configure IPP: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to configure IPP: $($_.Exception.Message)" -Zh "配置 IPP 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-AdvancedPointAndPrint {
-    Write-Log "Bypassing Advanced Point & Print Policies & PrintNightmare Locks..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing Advanced Point & Print Policies & PrintNightmare Locks..." -Zh "正在调整高级「指向和打印」策略及 PrintNightmare 限制…") -Type "INFO" -NoConsole
     try {
         $path = "HKLM:\Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
@@ -2342,71 +2325,71 @@ function Fix-AdvancedPointAndPrint {
         Remove-SafeReg -Path $pkgPath -Name ListofServers
         Remove-SafeReg -Path $pkgPath -Name PackagePointAndPrintGlobalPolicy
 
-        Write-Log "Point & Print policies aligned (Workgroups enabled, V3 drivers permitted)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Point & Print Policies fully aligned (Workgroup & V3 drivers enabled)." -ForegroundColor Green
+        Write-Log (Get-AppText "Point & Print policies aligned (Workgroups enabled, V3 drivers permitted)." -Zh "已调整「指向和打印」策略，以允许工作组和 V3 驱动程序。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Point & Print Policies fully aligned (Workgroup & V3 drivers enabled)." -Zh "  [+] 已调整「指向和打印」策略，以允许工作组和 V3 驱动程序。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-AdvancedPointAndPrint failed: $($_.Exception.Message)" -Type "ERROR"
-        Write-Host "  [-] Point & Print bypass failed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Log (Get-AppText "Fix-AdvancedPointAndPrint failed: $($_.Exception.Message)" -Zh "调整「指向和打印」策略失败：$($_.Exception.Message)") -Type "ERROR"
+        Write-Host (Get-AppText "  [-] Point & Print bypass failed: $($_.Exception.Message)" -Zh "  [-] 调整「指向和打印」策略失败：$($_.Exception.Message)") -ForegroundColor Red
     }
 }
 
 function Fix-ModernSMB {
-    Write-Log "Enforcing Modern SMB2/SMB3 Server Configurations..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enforcing Modern SMB2/SMB3 Server Configurations..." -Zh "正在应用新版 SMB2/SMB3 服务端配置…") -Type "INFO" -NoConsole
     try {
         Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force -ErrorAction Stop
-        Write-Log "SMB2/SMB3 topologies active." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] SMB2/SMB3 protocol enforced." -ForegroundColor Green
+        Write-Log (Get-AppText "SMB2/SMB3 topologies active." -Zh "SMB2/SMB3 配置已启用。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] SMB2/SMB3 protocol enforced." -Zh "  [+] 已启用 SMB2/SMB3 协议。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-ModernSMB failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Fix-ModernSMB failed: $($_.Exception.Message)" -Zh "配置新版 SMB 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Set-SpoolerRecovery {
-    Write-Log "Configuring Print Spooler automatic restart recovery..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Configuring Print Spooler automatic restart recovery..." -Zh "正在配置打印后台处理服务自动重启…") -Type "INFO" -NoConsole
     try {
         & sc.exe failure spooler reset= 86400 actions= restart/2000/restart/5000/restart/10000 > $null 2>&1
         & sc.exe failureflag spooler 1 > $null 2>&1
         if ($LASTEXITCODE -ne 0) { throw "sc.exe returned exit code $LASTEXITCODE" }
-        Write-Log "Spooler Auto-Restart Recovery configured (Native Windows SCM: 2s delay)." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] Native Spooler crash auto-recovery enabled (Restarts in 2s via Windows SCM, 0% CPU overhead)." } else { "  [+] Pemulihan otomatis crash spooler aktif (Restart dalam 2 detik via Windows SCM, 0% beban CPU)." }) -ForegroundColor Green
+        Write-Log (Get-AppText "Spooler Auto-Restart Recovery configured (Native Windows SCM: 2s delay)." -Zh "已配置打印后台处理服务自动重启（Windows 服务控制管理器延迟 2 秒）。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Native Spooler crash auto-recovery enabled (Restarts in 2s via Windows SCM, 0% CPU overhead)." "  [+] Pemulihan otomatis crash spooler aktif (Restart dalam 2 detik via Windows SCM, 0% beban CPU)." "  [+] 已启用打印后台处理服务的故障自动恢复，由 Windows 服务控制管理器在 2 秒后重启。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Set-SpoolerRecovery failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Set-SpoolerRecovery failed: $($_.Exception.Message)" -Zh "配置打印后台处理服务恢复失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-UACTokenFilter {
-    Write-Log "Bypassing UAC Network Administrator restrictions..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing UAC Network Administrator restrictions..." -Zh "正在调整 UAC 对网络管理员的限制…") -Type "INFO" -NoConsole
     try {
         $sysPol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
         if (-not (Test-Path $sysPol)) { New-Item -Path $sysPol -Force | Out-Null }
         Set-SafeReg -Path $sysPol -Name LocalAccountTokenFilterPolicy -Value 1 -Type DWord -Force -ErrorAction Stop
-        Write-Log "LocalAccountTokenFilterPolicy set to 1." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] UAC network administration token filtering disabled." -ForegroundColor Green
+        Write-Log (Get-AppText "LocalAccountTokenFilterPolicy set to 1." -Zh "LocalAccountTokenFilterPolicy 已设置为 1。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] UAC network administration token filtering disabled." -Zh "  [+] 已关闭 UAC 对远程管理令牌的筛选。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-UACTokenFilter failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Fix-UACTokenFilter failed: $($_.Exception.Message)" -Zh "调整 UAC 令牌筛选失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Reset-SpoolerDependency {
-    Write-Log "Purging third-party Spooler dependencies..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Purging third-party Spooler dependencies..." -Zh "正在清除打印后台处理服务的第三方依赖…") -Type "INFO" -NoConsole
     try {
         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Spooler"
         Set-SafeReg -Path $regPath -Name DependOnService -Value @("RPCSS","http") -Type MultiString -Force -ErrorAction SilentlyContinue
         & sc.exe config spooler depend= RPCSS/http > $null 2>&1
-        Write-Log "Dependencies explicitly reset to RPCSS and http (IPP compliant)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Print Spooler dependencies repaired for modern IPP support." -ForegroundColor Green
+        Write-Log (Get-AppText "Dependencies explicitly reset to RPCSS and http (IPP compliant)." -Zh "已将依赖重置为 RPCSS 和 http，兼容 IPP。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Print Spooler dependencies repaired for modern IPP support." -Zh "  [+] 已修复打印后台处理服务依赖，以支持 IPP。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Reset-SpoolerDependency failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Reset-SpoolerDependency failed: $($_.Exception.Message)" -Zh "重置打印后台处理服务依赖失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-ProviderOrder {
-    Write-Log "Prioritizing SMB (LanmanWorkstation) in Network Provider Order..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Prioritizing SMB (LanmanWorkstation) in Network Provider Order..." -Zh "正在将 SMB（LanmanWorkstation）置于网络提供程序顺序首位…") -Type "INFO" -NoConsole
     try {
         $path = "HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order"
         $currentOrder = (Get-ItemProperty -Path $path -Name ProviderOrder -ErrorAction SilentlyContinue).ProviderOrder
@@ -2414,29 +2397,29 @@ function Fix-ProviderOrder {
             $arr = $currentOrder -split "," | Where-Object { $_ -ne "LanmanWorkstation" -and $_ -ne "" }
             $newOrder = "LanmanWorkstation," + ($arr -join ",")
             Set-SafeReg -Path $path -Name ProviderOrder -Value $newOrder -Force
-            Write-Log "Provider Order explicitly updated (LanmanWorkstation prioritized)." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Provider Order explicitly updated (LanmanWorkstation prioritized)." -ForegroundColor Green
+            Write-Log (Get-AppText "Provider Order explicitly updated (LanmanWorkstation prioritized)." -Zh "已更新网络提供程序顺序，优先使用 LanmanWorkstation。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Provider Order explicitly updated (LanmanWorkstation prioritized)." -Zh "  [+] 已更新网络提供程序顺序，优先使用 LanmanWorkstation。") -ForegroundColor Green
         }
     }
     catch {
-        Write-Log "Failed to configure Provider Order: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to configure Provider Order: $($_.Exception.Message)" -Zh "配置网络提供程序顺序失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-NTLMv2 {
-    Write-Log "Enforcing Strict NTLMv2 Response Compliance (NAS and Samba Compatible)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Enforcing Strict NTLMv2 Response Compliance (NAS and Samba Compatible)..." -Zh "正在启用严格 NTLMv2 响应策略（兼容 NAS 和 Samba）…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name LmCompatibilityLevel -Value 3 -Type DWord -Force -ErrorAction Stop
-        Write-Log "Strict NTLMv2 successfully enforced." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Strict NTLMv2 enforced (Level 3). NAS and modern print sharing connections secured." -ForegroundColor Green
+        Write-Log (Get-AppText "Strict NTLMv2 successfully enforced." -Zh "已启用严格 NTLMv2 响应策略。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Strict NTLMv2 enforced (Level 3). NAS and modern print sharing connections secured." -Zh "  [+] 已启用严格 NTLMv2（级别 3），以保护 NAS 和现代打印共享连接。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Fix-NTLMv2 failed: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Fix-NTLMv2 failed: $($_.Exception.Message)" -Zh "配置 NTLMv2 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-Network0x00000040 {
-    Write-Log "Fixing Error 0x00000040 (Network connection timeout & KeepConn)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Fixing Error 0x00000040 (Network connection timeout & KeepConn)..." -Zh "正在修复错误 0x00000040（网络连接超时和 KeepConn）…") -Type "INFO" -NoConsole
     try {
         # Configure client connection keep-alive and session timeouts (prevents 0x40 ERROR_NETNAME_DELETED)
         $lanParam = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"
@@ -2472,7 +2455,7 @@ function Fix-Network0x00000040 {
                     Set-SafeReg -Path $_.PSPath -Name NetbiosOptions -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
                 }
             }
-            Write-Log "NetBIOS over TCP/IP enforced (NetbiosOptions=1)." -Type "SUCCESS" -NoConsole
+            Write-Log (Get-AppText "NetBIOS over TCP/IP enforced (NetbiosOptions=1)." -Zh "已强制启用 TCP/IP 上的 NetBIOS（NetbiosOptions=1）。") -Type "SUCCESS" -NoConsole
         } catch {}
 
         # Disable NIC & USB Power Saving (prevents overnight sleep / dropped printer link states)
@@ -2488,31 +2471,31 @@ function Fix-Network0x00000040 {
             $usbPath = "HKLM:\SYSTEM\CurrentControlSet\Services\USB"
             if (-not (Test-Path $usbPath)) { New-Item -Path $usbPath -Force | Out-Null }
             Set-SafeReg -Path $usbPath -Name DisableSelectiveSuspend -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-            Write-Log "NIC & USB Power Saving disabled (Continuous link state maintained)." -Type "SUCCESS" -NoConsole
+            Write-Log (Get-AppText "NIC & USB Power Saving disabled (Continuous link state maintained)." -Zh "已关闭网卡和 USB 节能设置，以保持连接。") -Type "SUCCESS" -NoConsole
         } catch {}
 
-        Write-Log "KeepConn, SessTimeout, NetBIOS, and PrintProvider verified. Error 0x00000040 mitigated safely." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] SMB timeout, NetBIOS, & Power Saving optimized (Continuous link state, zero kernel resets)." } else { "  [+] Timeout sesi SMB, NetBIOS, & Hemat Daya dinonaktifkan (Koneksi stabil tanpa reset kernel)." }) -ForegroundColor Green
+        Write-Log (Get-AppText "KeepConn, SessTimeout, NetBIOS, and PrintProvider verified. Error 0x00000040 mitigated safely." -Zh "已验证 KeepConn、SessTimeout、NetBIOS 和 PrintProvider，并缓解错误 0x00000040。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] SMB timeout, NetBIOS, & Power Saving optimized (Continuous link state, zero kernel resets)." "  [+] Timeout sesi SMB, NetBIOS, & Hemat Daya dinonaktifkan (Koneksi stabil tanpa reset kernel)." "  [+] 已优化 SMB 超时、NetBIOS 和电源设置，无需重置内核即可保持连接。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix 0x00000040: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix 0x00000040: $($_.Exception.Message)" -Zh "修复 0x00000040 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-DriverCopy0x00000002 {
-    Write-Log "Fixing Error 0x00000002 (Driver CopyFilesPolicy)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Fixing Error 0x00000002 (Driver CopyFilesPolicy)..." -Zh "正在修复错误 0x00000002（驱动程序 CopyFilesPolicy）…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name CopyFilesPolicy -Value 1 -Type DWord -Force -ErrorAction Stop
-        Write-Log "CopyFilesPolicy activated." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] CopyFilesPolicy allowed so OS can ingest missing drivers from Host." -ForegroundColor Green
+        Write-Log (Get-AppText "CopyFilesPolicy activated." -Zh "已启用 CopyFilesPolicy。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] CopyFilesPolicy allowed so OS can ingest missing drivers from Host." -Zh "  [+] 已通过 CopyFilesPolicy 允许系统从主机读取缺失的驱动程序。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix 0x00000002: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix 0x00000002: $($_.Exception.Message)" -Zh "修复 0x00000002 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-RpcBitness0x0000007e {
-    Write-Log "Fixing Error 0x0000007e (RPC Bitness/Auth error & mscms.dll)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Fixing Error 0x0000007e (RPC Bitness/Auth error & mscms.dll)..." -Zh "正在修复错误 0x0000007e（RPC 位数或身份验证错误）及 mscms.dll 问题…") -Type "INFO" -NoConsole
     try {
         $rpcPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"
         if (-not (Test-Path $rpcPath)) { New-Item -Path $rpcPath -Force | Out-Null }
@@ -2529,7 +2512,7 @@ function Fix-RpcBitness0x0000007e {
                 $targetMscms = Join-Path $x64DriverDir "mscms.dll"
                 if (-not (Test-Path $targetMscms)) {
                     Copy-Item -Path $sysMscms -Destination $targetMscms -Force -ErrorAction SilentlyContinue
-                    Write-Log "mscms.dll restored in x64 spool driver directory." -Type "SUCCESS" -NoConsole
+                    Write-Log (Get-AppText "mscms.dll restored in x64 spool driver directory." -Zh "已在 x64 打印驱动目录中还原 mscms.dll。") -Type "SUCCESS" -NoConsole
                 }
             }
             $x86DriverDir = "$env:SystemRoot\System32\spool\drivers\W32X86\3"
@@ -2543,84 +2526,83 @@ function Fix-RpcBitness0x0000007e {
             }
         }
 
-        Write-Log "RPC Authentication downgraded & driver module paths verified." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] RPC Auth limitations removed and driver modules verified for 0x0000007e." -ForegroundColor Green
+        Write-Log (Get-AppText "RPC Authentication downgraded & driver module paths verified." -Zh "已降低 RPC 身份验证要求并检查驱动程序模块路径。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] RPC Auth limitations removed and driver modules verified for 0x0000007e." -Zh "  [+] 已放宽 RPC 身份验证要求并检查驱动程序模块，以修复错误 0x0000007e。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix 0x0000007e: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix 0x0000007e: $($_.Exception.Message)" -Zh "修复 0x0000007e 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Manage-WPP {
     Write-Host "`n  ======================================================================"
-    Write-Host "             WINDOWS PROTECTED PRINT (WPP) MANAGEMENT"
+    Write-Host (Get-AppText "             WINDOWS PROTECTED PRINT (WPP) MANAGEMENT" -Zh "             Windows 受保护的打印模式（WPP）管理")
     Write-Host "  ======================================================================"
-    Write-Host "  [!] Modern Win 11 24H2+ feature that provides strict security, BUT blocks"
-    Write-Host "      all legacy/custom printers that do not support the Mopria protocol."
-    Write-Host "  [1] ENABLE WPP (Legacy printers will likely fail)"
-    Write-Host "  [2] DISABLE WPP (Safe for Legacy LAN Sharing - Recommended)"
-    $opt = Read-Host "  Select Option (1/2)"
+    Write-Host (Get-AppText "  [!] Modern Win 11 24H2+ feature that provides strict security, BUT blocks" -Zh "  [!] Windows 11 24H2 及更新版本中的安全功能，会阻止使用")
+    Write-Host (Get-AppText "      all legacy/custom printers that do not support the Mopria protocol." -Zh "      不支持 Mopria 协议的旧版或自定义打印机。")
+    Write-Host (Get-AppText "  [1] ENABLE WPP (Legacy printers will likely fail)" -Zh "  [1] 启用 WPP（旧版打印机可能无法使用）")
+    Write-Host (Get-AppText "  [2] DISABLE WPP (Safe for Legacy LAN Sharing - Recommended)" -Zh "  [2] 禁用 WPP（适用于旧版局域网共享，推荐）")
+    $opt = Read-Host (Get-AppText "  Select Option (1/2)" -Zh "  请选择操作（1/2）")
     $wppPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
     if (-not (Test-Path $wppPath)) { New-Item -Path $wppPath -Force | Out-Null }
     if ($opt -eq '1') {
         try {
-            Write-Log "Enabling WPP Mode..." -Type "INFO"
+            Write-Log (Get-AppText "Enabling WPP Mode..." -Zh "正在启用 WPP 模式…") -Type "INFO"
             Set-SafeReg -Path $wppPath -Name Enabled -Value 1 -Type DWord -Force -ErrorAction Stop
-            Write-Host "  [+] WPP Enabled." -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [+] WPP Enabled." -Zh "  [+] WPP 已启用。") -ForegroundColor Yellow
         } catch {
-            Write-Log "Failed to enable WPP: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to enable WPP: $($_.Exception.Message)" -Zh "启用 WPP 失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
     if ($opt -eq '2') {
         try {
-            Write-Log "Disabling WPP Mode..." -Type "INFO"
+            Write-Log (Get-AppText "Disabling WPP Mode..." -Zh "正在禁用 WPP 模式…") -Type "INFO"
             Set-SafeReg -Path $wppPath -Name Enabled -Value 0 -Type DWord -Force -ErrorAction Stop
-            Write-Host "  [+] WPP Successfully Disabled (Compatibility Mode)." -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] WPP Successfully Disabled (Compatibility Mode)." -Zh "  [+] WPP 已禁用（兼容模式）。") -ForegroundColor Green
         } catch {
-            Write-Log "Failed to disable WPP: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to disable WPP: $($_.Exception.Message)" -Zh "禁用 WPP 失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Scan-PrintEventLog {
-    Write-Log "Reading the 20 most recent Printer Service Logs..." -Type "INFO"
-    Write-Host "`n  --- ERROR HISTORY FROM MICROSOFT PRINT SERVICE EVENT LOG ---" -ForegroundColor Cyan
+    Write-Log (Get-AppText "Reading the 20 most recent Printer Service Logs..." -Zh "正在读取最近 20 条打印服务日志…") -Type "INFO"
+    Write-Host (Get-AppText "`n  --- ERROR HISTORY FROM MICROSOFT PRINT SERVICE EVENT LOG ---" -Zh "`n  --- Microsoft 打印服务事件日志中的错误记录 ---") -ForegroundColor Cyan
     $events = Get-WinEvent -LogName "Microsoft-Windows-PrintService/Admin" -MaxEvents 20 -ErrorAction SilentlyContinue
     if ($events) {
         $events | Select-Object TimeCreated, Id, Message | Format-Table -AutoSize
     }
     else {
-        Write-Host "  [+] Clean! No historical failures recorded." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Clean! No historical failures recorded." -Zh "  [+] 未找到历史故障记录。") -ForegroundColor Green
     }
 }
 
 function Manage-TCPPort {
-    Write-Host "`n  CREATE MANUAL TCP/IP PORT"
-    $ip = Read-Host "  [?] Physical Printer IP (e.g., 192.168.1.100)"
+    Write-Host (Get-AppText "`n  CREATE MANUAL TCP/IP PORT" -Zh "`n  手动创建 TCP/IP 端口")
+    $ip = Read-Host (Get-AppText "  [?] Physical Printer IP (e.g., 192.168.1.100)" -Zh "  [?] 实体打印机的 IP 地址（例如 192.168.1.100）")
     if ($ip) {
         try {
             Add-PrinterPort -Name "IP_$ip" -PrinterHostAddress $ip -ErrorAction Stop
-            Write-Log "TCP/IP Port IP_$ip successfully created." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] Port [IP_$ip] successfully injected into the system." -ForegroundColor Green
+            Write-Log (Get-AppText "TCP/IP Port IP_$ip successfully created." -Zh "已创建 TCP/IP 端口 IP_$ip。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Port [IP_$ip] successfully injected into the system." -Zh "  [+] 已创建端口 [IP_$ip]。") -ForegroundColor Green
         }
         catch {
-            Write-Log "Failed to create port: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to create port: $($_.Exception.Message)" -Zh "创建端口失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Manage-DefaultPrinter {
-    $isEN = ($script:lang -eq "EN")
-    Write-Host $(if ($isEN) { "`n  ENFORCE PERMANENT DEFAULT PRINTER" } else { "`n  KUNCI PRINTER DEFAULT PERMANEN" })
+    Write-Host (Get-AppText "`n  ENFORCE PERMANENT DEFAULT PRINTER" "`n  KUNCI PRINTER DEFAULT PERMANEN" "`n  锁定默认打印机")
     try {
         $regWin = "HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows"
         if (-not (Test-Path $regWin)) { New-Item -Path $regWin -Force | Out-Null }
         Set-SafeReg -Path $regWin -Name LegacyDefaultPrinterMode -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path $regWin -Name UserSelectedDefault -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
-        Write-Host $(if ($isEN) { "  [+] Windows automatic default printer management disabled (LegacyDefaultPrinterMode = 1)." } else { "  [+] Pengubahan otomatis printer default oleh Windows dinonaktifkan (LegacyDefaultPrinterMode = 1)." }) -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Windows automatic default printer management disabled (LegacyDefaultPrinterMode = 1)." "  [+] Pengubahan otomatis printer default oleh Windows dinonaktifkan (LegacyDefaultPrinterMode = 1)." "  [+] 已关闭 Windows 自动管理默认打印机（LegacyDefaultPrinterMode = 1）。") -ForegroundColor Green
     } catch {}
 
-    $prn = Read-Host $(if ($isEN) { "  [?] Input exact Printer Name to set as Default (Leave blank to only lock current default)" } else { "  [?] Masukkan Nama Printer untuk dijadikan Default (Kosongkan jika hanya ingin mengunci default saat ini)" })
+    $prn = Read-Host (Get-AppText "  [?] Input exact Printer Name to set as Default (Leave blank to only lock current default)" "  [?] Masukkan Nama Printer untuk dijadikan Default (Kosongkan jika hanya ingin mengunci default saat ini)" "  [?] 输入要设为默认的准确打印机名称（留空则仅锁定当前默认打印机）")
     if ($prn -and -not [string]::IsNullOrWhiteSpace($prn)) {
         $prn = $prn.Trim()
         try {
@@ -2628,21 +2610,21 @@ function Manage-DefaultPrinter {
             $wmi = Get-CimInstance Win32_Printer -Filter "Name='$safeName'" -ErrorAction Stop
             if ($wmi) {
                 Invoke-CimMethod -InputObject $wmi -MethodName SetDefaultPrinter | Out-Null
-                Write-Log "Default forcefully set to $prn" -Type "SUCCESS" -NoConsole
-                Write-Host $(if ($isEN) { "  [+] OS forced to assign '$prn' as Primary Default." } else { "  [+] Sistem berhasil menetapkan '$prn' sebagai Printer Default Utama." }) -ForegroundColor Green
+                Write-Log (Get-AppText "Default forcefully set to $prn" -Zh "已将 $prn 强制设置为默认打印机。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] OS forced to assign '$prn' as Primary Default." "  [+] Sistem berhasil menetapkan '$prn' sebagai Printer Default Utama." "  [+] 已将「$prn」设为默认打印机。") -ForegroundColor Green
             }
             else {
-                Write-Host $(if ($isEN) { "  [-] Printer '$prn' not detected." } else { "  [-] Printer '$prn' tidak ditemukan." }) -ForegroundColor Red
+                Write-Host (Get-AppText "  [-] Printer '$prn' not detected." "  [-] Printer '$prn' tidak ditemukan." "  [-] 未检测到打印机「$prn」。") -ForegroundColor Red
             }
         }
         catch {
-            Write-Log "Failed to set default printer: $($_.Exception.Message)" -Type "ERROR"
+            Write-Log (Get-AppText "Failed to set default printer: $($_.Exception.Message)" -Zh "设置默认打印机失败：$($_.Exception.Message)") -Type "ERROR"
         }
     }
 }
 
 function Set-SpoolerWatchdog {
-    Write-Log "Injecting Spooler Watchdog Task..." -Type "INFO"
+    Write-Log (Get-AppText "Injecting Spooler Watchdog Task..." -Zh "正在添加打印后台处理服务监控任务…") -Type "INFO"
     try {
         $cmd = "powershell.exe -WindowStyle Hidden -Command `"`$s = Get-Service spooler -ErrorAction SilentlyContinue; if (`$s -and `$s.Status -ne 'Running'){ Start-Service spooler -ErrorAction SilentlyContinue }`""
         & schtasks.exe /create /tn "SpoolerWatchdog" /tr $cmd /sc minute /mo 5 /du 9999:59 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
@@ -2654,16 +2636,16 @@ function Set-SpoolerWatchdog {
             Set-ScheduledTask -TaskName "SpoolerWatchdog" -Settings $settings -ErrorAction SilentlyContinue | Out-Null
         } catch {}
 
-        Write-Log "Spooler Watchdog deployed (indefinite repetition, every 5 min)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Spooler Watchdog active. Audited every 5 minutes indefinitely." -ForegroundColor Green
+        Write-Log (Get-AppText "Spooler Watchdog deployed (indefinite repetition, every 5 min)." -Zh "已部署打印后台处理服务监控任务，每 5 分钟运行一次。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Spooler Watchdog active. Audited every 5 minutes indefinitely." -Zh "  [+] 打印后台处理服务监控已启用，每 5 分钟检查一次。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed Watchdog deployment: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed Watchdog deployment: $($_.Exception.Message)" -Zh "部署打印后台处理服务监控失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Remove-SpoolerWatchdog {
-    Write-Log "Removing Spooler Watchdog & Lifecycle Tasks..." -Type "INFO"
+    Write-Log (Get-AppText "Removing Spooler Watchdog & Lifecycle Tasks..." -Zh "正在删除打印后台处理服务监控及自动恢复任务…") -Type "INFO"
     try {
         $taskNames = @(
             "SpoolerWatchdog",
@@ -2682,92 +2664,92 @@ function Remove-SpoolerWatchdog {
                 Remove-Item -Path $fullScriptPath -Force -ErrorAction SilentlyContinue
             }
         }
-        Write-Log "All Spooler & Network watchdog tasks removed." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] All lifecycle and watchdog tasks successfully removed from Task Scheduler." } else { "  [+] Seluruh tugas pemulihan & watchdog berhasil dihapus dari Task Scheduler." }) -ForegroundColor Green
+        Write-Log (Get-AppText "All Spooler & Network watchdog tasks removed." -Zh "已删除全部打印后台处理服务及网络监控任务。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] All lifecycle and watchdog tasks successfully removed from Task Scheduler." "  [+] Seluruh tugas pemulihan & watchdog berhasil dihapus dari Task Scheduler." "  [+] 已从任务计划程序删除相关自动恢复和监控任务。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to remove lifecycle tasks: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to remove lifecycle tasks: $($_.Exception.Message)" -Zh "删除自动恢复任务失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-RDPPrinter {
-    Write-Log "Repairing RDP Printer Terminal Services Redirection..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Repairing RDP Printer Terminal Services Redirection..." -Zh "正在修复远程桌面服务的打印机重定向…") -Type "INFO" -NoConsole
     try {
         $tsPath = "HKLM:\Software\Policies\Microsoft\Windows NT\Terminal Services"
         if (-not (Test-Path $tsPath)) { New-Item -Path $tsPath -Force | Out-Null }
         Set-SafeReg -Path $tsPath -Name fDisableCpm -Value 0 -Type DWord -Force -ErrorAction Stop
         Set-SafeReg -Path $tsPath -Name fEnablePrintRDR -Value 1 -Type DWord -Force -ErrorAction Stop
-        Write-Log "RDP Redirection activated." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Local printers are now visible during Remote Desktop (RDP) sessions." -ForegroundColor Green
+        Write-Log (Get-AppText "RDP Redirection activated." -Zh "已启用远程桌面重定向。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Local printers are now visible during Remote Desktop (RDP) sessions." -Zh "  [+] 现在可在远程桌面（RDP）会话中看到本地打印机。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to fix RDP: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to fix RDP: $($_.Exception.Message)" -Zh "修复远程桌面打印失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-HyperVConflict {
-    Write-Log "Fixing Hyper-V/WSL Network Discovery Conflict..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Fixing Hyper-V/WSL Network Discovery Conflict..." -Zh "正在修复 Hyper-V/WSL 网络发现冲突…") -Type "INFO" -NoConsole
     try {
         $adapters = Get-NetAdapter | Where-Object { $_.InterfaceDescription -match "Virtual" -or $_.InterfaceDescription -match "Hyper-V" -or $_.InterfaceDescription -match "WSL" }
         foreach ($adapter in $adapters) {
             Set-NetIPInterface -InterfaceIndex $adapter.InterfaceIndex -InterfaceMetric 5000 -ErrorAction SilentlyContinue
         }
-        Write-Log "vSwitch Priority (Metric) successfully lowered." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Hyper-V/WSL virtual adapters deprioritized to prevent native LAN/Wi-Fi choking." -ForegroundColor Green
+        Write-Log (Get-AppText "vSwitch Priority (Metric) successfully lowered." -Zh "已降低虚拟交换机优先级。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Hyper-V/WSL virtual adapters deprioritized to prevent native LAN/Wi-Fi choking." -Zh "  [+] 已降低 Hyper-V/WSL 虚拟网卡优先级，避免干扰实体网卡连接。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed Hyper-V Fix: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed Hyper-V Fix: $($_.Exception.Message)" -Zh "修复 Hyper-V 网络冲突失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Manage-LPR {
-    Write-Log "Installing legacy LPR/LPD protocols..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Installing legacy LPR/LPD protocols..." -Zh "正在安装旧版 LPR/LPD 协议…") -Type "INFO" -NoConsole
     try {
         Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-LPRPortMonitor" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
-        Write-Log "LPR Port Monitor Installed." -Type "SUCCESS" -NoConsole
+        Write-Log (Get-AppText "LPR Port Monitor Installed." -Zh "已安装 LPR 端口监视器。") -Type "SUCCESS" -NoConsole
     } catch {
-        Write-Log "Failed to Install LPR Port Monitor: $($_.Exception.Message)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to Install LPR Port Monitor: $($_.Exception.Message)" -Zh "安装 LPR 端口监视器失败：$($_.Exception.Message)") -Type "WARNING"
     }
 
     try {
         Enable-WindowsOptionalFeature -Online -FeatureName "Printing-Foundation-LPDPrintService" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
-        Write-Log "LPD Print Service Installed." -Type "SUCCESS" -NoConsole
+        Write-Log (Get-AppText "LPD Print Service Installed." -Zh "已安装 LPD 打印服务。") -Type "SUCCESS" -NoConsole
     } catch {
-        Write-Log "Failed to Install LPD Service: $($_.Exception.Message) (Potentially deprecated in latest Win 11 builds)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to Install LPD Service: $($_.Exception.Message) (Potentially deprecated in latest Win 11 builds)" -Zh "安装 LPD 打印服务失败：$($_.Exception.Message)（新版 Windows 11 可能已弃用此功能）") -Type "WARNING"
     }
 
-    Write-Host "  [+] LPR/LPD installation complete. If failed, this feature may be deprecated in your Windows version." -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] LPR/LPD installation complete. If failed, this feature may be deprecated in your Windows version." -Zh "  [+] LPR/LPD 安装操作结束。如果安装失败，当前 Windows 版本可能已弃用该功能。") -ForegroundColor Green
 }
 
 function Fix-PrintToPDF {
-    Write-Log "Reinstalling / Refreshing Microsoft Print to PDF & XPS..." -Type "INFO"
-    Write-Host "  [*] This process requires approximately 10-30 seconds..." -ForegroundColor Cyan
+    Write-Log (Get-AppText "Reinstalling / Refreshing Microsoft Print to PDF & XPS..." -Zh "正在重新安装或刷新 Microsoft Print to PDF 和 XPS…") -Type "INFO"
+    Write-Host (Get-AppText "  [*] This process requires approximately 10-30 seconds..." -Zh "  [*] 此过程约需 10–30 秒…") -ForegroundColor Cyan
     try {
         Disable-WindowsOptionalFeature -Online -FeatureName "Printing-PrintToPDFServices-Features" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
         Start-Sleep -Seconds 2
         Enable-WindowsOptionalFeature -Online -FeatureName "Printing-PrintToPDFServices-Features" -NoRestart -ErrorAction Stop -WarningAction SilentlyContinue 3>$null | Out-Null
-        Write-Log "Print to PDF successfully refreshed." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Microsoft Print to PDF drivers restored. REBOOT RECOMMENDED." -ForegroundColor Green
+        Write-Log (Get-AppText "Print to PDF successfully refreshed." -Zh "Microsoft Print to PDF 已刷新。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Microsoft Print to PDF drivers restored. REBOOT RECOMMENDED." -Zh "  [+] 已恢复 Microsoft Print to PDF 驱动程序，建议重启。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to refresh PrintToPDF: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to refresh PrintToPDF: $($_.Exception.Message)" -Zh "刷新 Microsoft Print to PDF 失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Fix-CredentialGuard {
-    Write-Log "Bypassing Credential Guard Restrictions (Strict NTLM)..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Bypassing Credential Guard Restrictions (Strict NTLM)..." -Zh "正在调整凭据保护的严格 NTLM 限制…") -Type "INFO" -NoConsole
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" -Name LsaCfgFlags -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Log "Credential Guard protection (LsaCfgFlags) disabled." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Strict NTLM blockade in Win 11 Pro/Enterprise alleviated." -ForegroundColor Green
+        Write-Log (Get-AppText "Credential Guard protection (LsaCfgFlags) disabled." -Zh "凭据保护（LsaCfgFlags）已关闭。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Strict NTLM blockade in Win 11 Pro/Enterprise alleviated." -Zh "  [+] 已放宽 Windows 11 专业版和企业版中的严格 NTLM 限制。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to bypass Credential Guard: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed to bypass Credential Guard: $($_.Exception.Message)" -Zh "调整凭据保护失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Manage-BITS {
-    Write-Log "Restarting BITS Service..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Restarting BITS Service..." -Zh "正在重启 BITS 服务…") -Type "INFO" -NoConsole
     try {
         $bitsSvc = Get-Service -Name BITS -ErrorAction SilentlyContinue
         if ($bitsSvc) {
@@ -2775,22 +2757,21 @@ function Manage-BITS {
                 Set-Service -Name BITS -StartupType Manual -ErrorAction SilentlyContinue
             }
             Restart-Service BITS -Force -ErrorAction Stop -WarningAction SilentlyContinue 3>$null
-            Write-Log "Background Intelligent Transfer Service (BITS) restarted." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] BITS service restarted." -ForegroundColor Green
+            Write-Log (Get-AppText "Background Intelligent Transfer Service (BITS) restarted." -Zh "已重启后台智能传输服务（BITS）。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] BITS service restarted." -Zh "  [+] BITS 服务已重启。") -ForegroundColor Green
         } else {
-            Write-Log "BITS service not present on this system." -Type "INFO" -NoConsole
+            Write-Log (Get-AppText "BITS service not present on this system." -Zh "本机没有 BITS 服务。") -Type "INFO" -NoConsole
         }
     }
     catch {
-        Write-Log "BITS service restart deferred: $($_.Exception.Message)" -Type "INFO"
-        Write-Host "  [i] BITS service status checked (managed by Windows Update)." -ForegroundColor Gray
+        Write-Log (Get-AppText "BITS service restart deferred: $($_.Exception.Message)" -Zh "BITS 服务重启已推迟：$($_.Exception.Message)") -Type "INFO"
+        Write-Host (Get-AppText "  [i] BITS service status checked (managed by Windows Update)." -Zh "  [i] 已检查 BITS 服务状态（由 Windows 更新管理）。") -ForegroundColor Gray
     }
 }
 
 function Create-RestorePoint {
-    $isEN = ($script:lang -eq "EN")
-    Write-Log "Generating System Restore Point..." -Type "INFO"
-    Write-Host $(if ($isEN) { "  [*] Invoking System Protection (Please stand by)..." } else { "  [*] Mengaktifkan Perlindungan Sistem Windows (Mohon tunggu)..." }) -ForegroundColor Cyan
+    Write-Log (Get-AppText "Generating System Restore Point..." -Zh "正在创建系统还原点…") -Type "INFO"
+    Write-Host (Get-AppText "  [*] Invoking System Protection (Please stand by)..." "  [*] Mengaktifkan Perlindungan Sistem Windows (Mohon tunggu)..." "  [*] 正在调用系统保护功能，请稍候…") -ForegroundColor Cyan
     try {
         Enable-ComputerRestore -Drive "C:\" -ErrorAction SilentlyContinue
         $srKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore"
@@ -2800,53 +2781,53 @@ function Create-RestorePoint {
         $warnMsg = $null
         Checkpoint-Computer -Description "WinPrinterSharingFix-SafetyBackup" -RestorePointType "MODIFY_SETTINGS" -WarningVariable warnMsg -ErrorAction Stop
         if ($warnMsg) {
-            Write-Log "System Restore note: $($warnMsg[0])" -Type "INFO"
-            Write-Host $(if ($isEN) { "  [i] Existing Windows Restore Point within 24 hours preserved." } else { "  [i] Titik pemulihan Windows dalam 24 jam terakhir dipertahankan." }) -ForegroundColor Cyan
+            Write-Log (Get-AppText "System Restore note: $($warnMsg[0])" -Zh "系统还原提示：$($warnMsg[0])") -Type "INFO"
+            Write-Host (Get-AppText "  [i] Existing Windows Restore Point within 24 hours preserved." "  [i] Titik pemulihan Windows dalam 24 jam terakhir dipertahankan." "  [i] 已保留过去 24 小时内建立的 Windows 还原点。") -ForegroundColor Cyan
         } else {
-            Write-Log "System Restore Point generated successfully." -Type "SUCCESS" -NoConsole
-            Write-Host $(if ($isEN) { "  [+] Windows Restore Point established successfully." } else { "  [+] Titik Pemulihan Sistem (Restore Point) berhasil dibuat." }) -ForegroundColor Green
+            Write-Log (Get-AppText "System Restore Point generated successfully." -Zh "系统还原点已创建。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Windows Restore Point established successfully." "  [+] Titik Pemulihan Sistem (Restore Point) berhasil dibuat." "  [+] Windows 系统还原点已创建。") -ForegroundColor Green
         }
     }
     catch {
-        Write-Log "System Restore note: $($_.Exception.Message)" -Type "INFO"
-        Write-Host $(if ($isEN) { "  [i] System Restore point skipped or managed by Windows Protection." } else { "  [i] Titik pemulihan sistem dilewati atau dikelola oleh Windows Protection." }) -ForegroundColor Gray
+        Write-Log (Get-AppText "System Restore note: $($_.Exception.Message)" -Zh "系统还原提示：$($_.Exception.Message)") -Type "INFO"
+        Write-Host (Get-AppText "  [i] System Restore point skipped or managed by Windows Protection." "  [i] Titik pemulihan sistem dilewati atau dikelola oleh Windows Protection." "  [i] 已跳过创建还原点，或由 Windows 系统保护管理。") -ForegroundColor Gray
     }
 }
 
 function Run-QuickDiagnostics {
     Write-Host "`n  ======================================================================"
-    Write-Host "                 SYSTEM DIAGNOSTICS"
+    Write-Host (Get-AppText "                 SYSTEM DIAGNOSTICS" -Zh "                 系统诊断")
     Write-Host "  ======================================================================"
 
     $spool = (Get-Service spooler -ErrorAction SilentlyContinue).Status
     if ($spool -eq 'Running') { $spc = "Green" } else { $spc = "Red" }
-    Write-Host "  [+] Print Spooler : " -NoNewline; Write-Host $spool -ForegroundColor $spc
+    Write-Host (Get-AppText "  [+] Print Spooler : " -Zh "  [+] 打印后台处理服务： ") -NoNewline; Write-Host $spool -ForegroundColor $spc
 
     $rpc = (Get-Service RpcSs -ErrorAction SilentlyContinue).Status
     if ($rpc -eq 'Running') { $rcc = "Green" } else { $rcc = "Red" }
-    Write-Host "  [+] RPC Service   : " -NoNewline; Write-Host $rpc -ForegroundColor $rcc
+    Write-Host (Get-AppText "  [+] RPC Service   : " -Zh "  [+] RPC 服务： ") -NoNewline; Write-Host $rpc -ForegroundColor $rcc
 
     $fw = (Get-Service mpssvc -ErrorAction SilentlyContinue).Status
     if ($fw -eq 'Running') { $fwc = "Green" } else { $fwc = "Red" }
-    Write-Host "  [+] Firewall      : " -NoNewline; Write-Host $fw -ForegroundColor $fwc
+    Write-Host (Get-AppText "  [+] Firewall      : " -Zh "  [+] 防火墙： ") -NoNewline; Write-Host $fw -ForegroundColor $fwc
 
     $net = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Select-Object -ExpandProperty NetworkCategory
     $netStr = ($net -join ", ")
     if ($netStr -match "Public") { $ntc = "Red" } else { $ntc = "Green" }
-    Write-Host "  [+] Network Profile: " -NoNewline; Write-Host $netStr -ForegroundColor $ntc
+    Write-Host (Get-AppText "  [+] Network Profile: " -Zh "  [+] 网络配置文件： ") -NoNewline; Write-Host $netStr -ForegroundColor $ntc
 
-    Write-Host "  [+] OS Type       : " -NoNewline; Write-Host $script:productName -ForegroundColor Cyan
-    if ($script:isARM64) { Write-Host "  [+] Architecture  : ARM64 (Snapdragon / Apple M Series VM)" -ForegroundColor Cyan }
+    Write-Host (Get-AppText "  [+] OS Type       : " -Zh "  [+] 操作系统类型： ") -NoNewline; Write-Host $script:productName -ForegroundColor Cyan
+    if ($script:isARM64) { Write-Host (Get-AppText "  [+] Architecture  : ARM64 (Snapdragon / Apple M Series VM)" -Zh "  [+] 体系结构：ARM64（Snapdragon 或 Apple M 系列虚拟机）") -ForegroundColor Cyan }
 
     Write-Host "  ======================================================================"
 }
 
 function Fix-V4ClassDriver {
     param([switch]$NoBanner)
-    Write-Log "Scanning Universal Print Class Driver (V4) for corruption..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Scanning Universal Print Class Driver (V4) for corruption..." -Zh "正在检查通用打印类驱动程序（V4）是否损坏…") -Type "INFO" -NoConsole
     if (-not $NoBanner) {
         Write-Host "`n  ======================================================================"
-        Write-Host "               UNIVERSAL PRINT CLASS DRIVER V4 REPAIR"
+        Write-Host (Get-AppText "               UNIVERSAL PRINT CLASS DRIVER V4 REPAIR" -Zh "               修复通用打印类驱动程序（V4）")
         Write-Host "  ======================================================================"
     }
     try {
@@ -2877,15 +2858,15 @@ function Fix-V4ClassDriver {
             }
         }
         if ($corrupted.Count -gt 0) {
-            Write-Host "  [!] Corrupted V4 drivers detected: $($corrupted.Count)" -ForegroundColor Red
+            Write-Host (Get-AppText "  [!] Corrupted V4 drivers detected: $($corrupted.Count)" -Zh "  [!] 发现损坏的 V4 驱动程序：$($corrupted.Count)") -ForegroundColor Red
             foreach ($c in $corrupted) { Write-Host "      - $c" -ForegroundColor Yellow }
-            Write-Host "  [*] Attempting repair via DriverStore re-registration..." -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Attempting repair via DriverStore re-registration..." -Zh "  [*] 正在尝试通过驱动程序存储重新注册…") -ForegroundColor Cyan
             $prnmsDir = Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\prnms*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($prnmsDir) {
                 $goodDll = Get-ChildItem $prnmsDir.FullName -Filter "PrintConfig.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($goodDll) {
-                    Write-Host "  [+] Known-good PrintConfig.dll located at $($goodDll.FullName)" -ForegroundColor Green
-                    Write-Log "PrintConfig.dll source located: $($goodDll.FullName)" -Type "SUCCESS" -NoConsole
+                    Write-Host (Get-AppText "  [+] Known-good PrintConfig.dll located at $($goodDll.FullName)" -Zh "  [+] 已找到完好的 PrintConfig.dll：$($goodDll.FullName)") -ForegroundColor Green
+                    Write-Log (Get-AppText "PrintConfig.dll source located: $($goodDll.FullName)" -Zh "已找到 PrintConfig.dll 源文件：$($goodDll.FullName)") -Type "SUCCESS" -NoConsole
 
                     # Copy the known-good PrintConfig.dll to repair each corrupted directory
                     for ($i = 0; $i -lt $corrupted.Count; $i++) {
@@ -2893,111 +2874,111 @@ function Fix-V4ClassDriver {
                         $destFile = Join-Path $destDir "PrintConfig.dll"
                         try {
                             Copy-Item -Path $goodDll.FullName -Destination $destFile -Force -ErrorAction Stop
-                            Write-Host "  [+] Restored PrintConfig.dll to $destDir" -ForegroundColor Green
-                            Write-Log "Restored PrintConfig.dll to $destDir" -Type "SUCCESS" -NoConsole
+                            Write-Host (Get-AppText "  [+] Restored PrintConfig.dll to $destDir" -Zh "  [+] 已恢复 PrintConfig.dll 到 $destDir") -ForegroundColor Green
+                            Write-Log (Get-AppText "Restored PrintConfig.dll to $destDir" -Zh "已恢复 PrintConfig.dll 到 $destDir") -Type "SUCCESS" -NoConsole
                         } catch {
-                            Write-Host "  [-] Failed to restore to $destDir : $($_.Exception.Message)" -ForegroundColor Red
-                            Write-Log "Failed to copy PrintConfig.dll to $destDir : $($_.Exception.Message)" -Type "ERROR"
+                            Write-Host (Get-AppText "  [-] Failed to restore to $destDir : $($_.Exception.Message)" -Zh "  [-] 恢复到 $destDir 失败：$($_.Exception.Message)") -ForegroundColor Red
+                            Write-Log (Get-AppText "Failed to copy PrintConfig.dll to $destDir : $($_.Exception.Message)" -Zh "将 PrintConfig.dll 复制到 $destDir 失败：$($_.Exception.Message)") -Type "ERROR"
                         }
                     }
                 }
             }
             & pnputil /scan-devices > $null 2>&1
-            Write-Log "V4 driver scan complete. $($corrupted.Count) corrupted entries processed." -Type "WARNING"
+            Write-Log (Get-AppText "V4 driver scan complete. $($corrupted.Count) corrupted entries processed." -Zh "V4 驱动程序扫描已完成，处理了 $($corrupted.Count) 个损坏项。") -Type "WARNING"
         }
         else {
-            Write-Host "  [+] All V4 Print Class Drivers are intact." -ForegroundColor Green
-            Write-Log "V4 drivers healthy." -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] All V4 Print Class Drivers are intact." -Zh "  [+] 所有 V4 打印类驱动程序均完好。") -ForegroundColor Green
+            Write-Log (Get-AppText "V4 drivers healthy." -Zh "V4 驱动程序状态正常。") -Type "SUCCESS" -NoConsole
         }
     }
     catch {
-        Write-Log "Failed V4 scan: $($_.Exception.Message)" -Type "ERROR"
+        Write-Log (Get-AppText "Failed V4 scan: $($_.Exception.Message)" -Zh "扫描 V4 驱动程序失败：$($_.Exception.Message)") -Type "ERROR"
     }
 }
 
 function Switch-DriverMode {
     Write-Host "`n  ======================================================================"
-    Write-Host "               TOGGLE PCL vs. POSTSCRIPT DRIVER MODE"
+    Write-Host (Get-AppText "               TOGGLE PCL vs. POSTSCRIPT DRIVER MODE" -Zh "               切换 PCL / PostScript 驱动程序模式")
     Write-Host "  ======================================================================"
-    Write-Log "Launching PCL/PostScript driver toggle..." -Type "INFO"
+    Write-Log (Get-AppText "Launching PCL/PostScript driver toggle..." -Zh "正在启动 PCL/PostScript 驱动程序切换…") -Type "INFO"
     try {
         $printers = Get-Printer -ErrorAction Stop
-        if (-not $printers) { Write-Host "  [-] No printers installed." -ForegroundColor Red; return }
+        if (-not $printers) { Write-Host (Get-AppText "  [-] No printers installed." -Zh "  [-] 未安装打印机。") -ForegroundColor Red; return }
         Write-Host ""
         $idx = 1
         foreach ($p in $printers) {
-            Write-Host "  [$idx] $($p.Name) | Driver: $($p.DriverName)" -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [$idx] $($p.Name) | Driver: $($p.DriverName)" -Zh "  [$idx] $($p.Name) | 驱动程序：$($p.DriverName)") -ForegroundColor Cyan
             $idx++
         }
-        $sel = Read-Host "`n  [?] Select printer number"
+        $sel = Read-Host (Get-AppText "`n  [?] Select printer number" -Zh "`n  [?] 请选择打印机编号")
         $selIdx = -1
-        try { $selIdx = [int]$sel - 1 } catch { Write-Host "  [-] Invalid input." -ForegroundColor Red; return }
-        if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host "  [-] Invalid selection." -ForegroundColor Red; return }
+        try { $selIdx = [int]$sel - 1 } catch { Write-Host (Get-AppText "  [-] Invalid input." -Zh "  [-] 输入无效。") -ForegroundColor Red; return }
+        if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host (Get-AppText "  [-] Invalid selection." -Zh "  [-] 选择无效。") -ForegroundColor Red; return }
         $target = $printers[$selIdx]
         $allDrivers = Get-PrinterDriver -ErrorAction SilentlyContinue
         $currentDriver = $target.DriverName
-        Write-Host "`n  Current Driver: $currentDriver" -ForegroundColor Yellow
+        Write-Host (Get-AppText "`n  Current Driver: $currentDriver" -Zh "`n  当前驱动程序：$currentDriver") -ForegroundColor Yellow
         if ($currentDriver -match 'PCL') {
             $altDrivers = $allDrivers | Where-Object { $_.Name -match 'PS|PostScript' }
-            Write-Host "  [*] Searching for PostScript alternatives..." -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Searching for PostScript alternatives..." -Zh "  [*] 正在查找可替换的 PostScript 驱动程序…") -ForegroundColor Cyan
         }
         else {
             $altDrivers = $allDrivers | Where-Object { $_.Name -match 'PCL' }
-            Write-Host "  [*] Searching for PCL alternatives..." -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Searching for PCL alternatives..." -Zh "  [*] 正在查找可替换的 PCL 驱动程序…") -ForegroundColor Cyan
         }
         if ($altDrivers) {
             $idx = 1
             foreach ($d in $altDrivers) { Write-Host "  [$idx] $($d.Name)" -ForegroundColor Green; $idx++ }
-            $drvSel = Read-Host "  [?] Select replacement driver number (0 to cancel)"
+            $drvSel = Read-Host (Get-AppText "  [?] Select replacement driver number (0 to cancel)" -Zh "  [?] 选择替换驱动程序的编号（输入 0 取消）")
             if ($drvSel -ne '0') {
                 $drvIdx = -1
-                try { $drvIdx = [int]$drvSel - 1 } catch { Write-Host "  [-] Invalid input." -ForegroundColor Red; return }
+                try { $drvIdx = [int]$drvSel - 1 } catch { Write-Host (Get-AppText "  [-] Invalid input." -Zh "  [-] 输入无效。") -ForegroundColor Red; return }
                 if ($drvIdx -ge 0 -and $drvIdx -lt $altDrivers.Count) {
                     Set-Printer -Name $target.Name -DriverName $altDrivers[$drvIdx].Name -ErrorAction Stop
-                    Write-Log "Driver switched: $($target.Name) -> $($altDrivers[$drvIdx].Name)" -Type "SUCCESS" -NoConsole
-                    Write-Host "  [+] Driver successfully switched!" -ForegroundColor Green
+                    Write-Log (Get-AppText "Driver switched: $($target.Name) -> $($altDrivers[$drvIdx].Name)" -Zh "驱动程序已切换：$($target.Name) → $($altDrivers[$drvIdx].Name)") -Type "SUCCESS" -NoConsole
+                    Write-Host (Get-AppText "  [+] Driver successfully switched!" -Zh "  [+] 驱动程序已切换。") -ForegroundColor Green
                 }
             }
         }
         else {
-            Write-Host "  [-] No alternative drivers found. Install the target driver first." -ForegroundColor Red
+            Write-Host (Get-AppText "  [-] No alternative drivers found. Install the target driver first." -Zh "  [-] 未找到可替换的驱动程序，请先安装目标驱动程序。") -ForegroundColor Red
         }
     }
-    catch { Write-Log "Driver toggle failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Driver toggle failed: $($_.Exception.Message)" -Zh "切换驱动程序失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Manage-WindowsUpdate {
     Write-Host "`n  ======================================================================"
-    Write-Host "                  WINDOWS UPDATE & BLOCKER MANAGEMENT"
+    Write-Host (Get-AppText "                  WINDOWS UPDATE & BLOCKER MANAGEMENT" -Zh "                  Windows 更新管理")
     Write-Host "  ======================================================================"
-    Write-Host "  [1] Uninstall Specific KB Update"
-    Write-Host "  [2] Pause Windows Updates for 35 Days"
-    Write-Host "  [3] Disable Windows Update Services Permanently (Blocks printer fix reversion)"
-    Write-Host "  [4] Re-enable Windows Update Services (Restore defaults)"
-    Write-Host "  [5] Cancel"
-    $opt = Read-Host "  Select Option (1-5)"
+    Write-Host (Get-AppText "  [1] Uninstall Specific KB Update" -Zh "  [1] 卸载指定 KB 更新")
+    Write-Host (Get-AppText "  [2] Pause Windows Updates for 35 Days" -Zh "  [2] 暂停 Windows 更新 35 天")
+    Write-Host (Get-AppText "  [3] Disable Windows Update Services Permanently (Blocks printer fix reversion)" -Zh "  [3] 禁用 Windows 更新服务（避免修复被还原）")
+    Write-Host (Get-AppText "  [4] Re-enable Windows Update Services (Restore defaults)" -Zh "  [4] 重新启用 Windows 更新服务（恢复默认设置）")
+    Write-Host (Get-AppText "  [5] Cancel" -Zh "  [5] 取消")
+    $opt = Read-Host (Get-AppText "  Select Option (1-5)" -Zh "  请选择操作（1–5）")
 
     switch ($opt) {
         '1' {
-            Write-Log "Launching KB Update uninstaller..." -Type "INFO"
+            Write-Log (Get-AppText "Launching KB Update uninstaller..." -Zh "正在启动 KB 更新卸载程序…") -Type "INFO"
             try {
-                Write-Host "  [!] KNOWN PRINTER-BREAKING KBs (2025-2026):" -ForegroundColor Red
-                Write-Host "      KB5065426 (Sep 2025) - Blocks print sharing (SID check)" -ForegroundColor Yellow
-                Write-Host "      KB5066835 (Oct 2025) - Major printer sharing breaker" -ForegroundColor Yellow
-                Write-Host "      KB5068661 (Nov 2025) - Breaks printer & network sharing" -ForegroundColor Yellow
-                Write-Host "      KB5089549 (May 2026) - Cross-signed driver enforcement" -ForegroundColor Yellow
+                Write-Host (Get-AppText "  [!] KNOWN PRINTER-BREAKING KBs (2025-2026):" -Zh "  [!] 已知影响打印机的更新（2025–2026）：") -ForegroundColor Red
+                Write-Host (Get-AppText "      KB5065426 (Sep 2025) - Blocks print sharing (SID check)" -Zh "      KB5065426（2025 年 9 月）：阻止打印共享（SID 检查）") -ForegroundColor Yellow
+                Write-Host (Get-AppText "      KB5066835 (Oct 2025) - Major printer sharing breaker" -Zh "      KB5066835（2025 年 10 月）：影响打印机共享") -ForegroundColor Yellow
+                Write-Host (Get-AppText "      KB5068661 (Nov 2025) - Breaks printer & network sharing" -Zh "      KB5068661（2025 年 11 月）：影响打印机和网络共享") -ForegroundColor Yellow
+                Write-Host (Get-AppText "      KB5089549 (May 2026) - Cross-signed driver enforcement" -Zh "      KB5089549（2026 年 5 月）：强制执行交叉签名驱动程序策略") -ForegroundColor Yellow
 
-                Write-Host "  [*] Enumerating recent Windows Updates..." -ForegroundColor Cyan
+                Write-Host (Get-AppText "  [*] Enumerating recent Windows Updates..." -Zh "  [*] 正在查找最近安装的 Windows 更新…") -ForegroundColor Cyan
                 $updates = Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 20
                 if ($updates) { $updates | Format-Table HotFixID, Description, InstalledOn -AutoSize }
-                else { Write-Host "  [-] No hotfixes detected via Get-HotFix." -ForegroundColor Yellow }
+                else { Write-Host (Get-AppText "  [-] No hotfixes detected via Get-HotFix." -Zh "  [-] Get-HotFix 未检测到任何更新。") -ForegroundColor Yellow }
 
-                $kb = Read-Host "`n  [?] Input KB number to uninstall (e.g., KB5034441, or blank to cancel)"
+                $kb = Read-Host (Get-AppText "`n  [?] Input KB number to uninstall (e.g., KB5034441, or blank to cancel)" -Zh "`n  [?] 输入要卸载的 KB 编号（例如 KB5034441，留空取消）")
                 if (-not $kb) { return }
                 $kb = $kb -replace '(?i)^KB', ''
 
                 $dismSuccess = $false
-                Write-Host "  [*] Attempting to uninstall KB$kb via DISM..." -ForegroundColor Cyan
+                Write-Host (Get-AppText "  [*] Attempting to uninstall KB$kb via DISM..." -Zh "  [*] 正在尝试通过 DISM 卸载 KB$kb…") -ForegroundColor Cyan
                 $packages = & dism /online /get-packages 2>&1 | Select-String "Package_for_KB$kb"
 
                 if ($packages) {
@@ -3006,31 +2987,31 @@ function Manage-WindowsUpdate {
 
                     if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {
                         $dismSuccess = $true
-                        Write-Log "KB$kb uninstalled via DISM." -Type "SUCCESS" -NoConsole
-                        Write-Host "  [+] KB$kb successfully uninstalled. (Reboot may be required)" -ForegroundColor Green
+                        Write-Log (Get-AppText "KB$kb uninstalled via DISM." -Zh "已通过 DISM 卸载 KB$kb。") -Type "SUCCESS" -NoConsole
+                        Write-Host (Get-AppText "  [+] KB$kb successfully uninstalled. (Reboot may be required)" -Zh "  [+] 已卸载 KB$kb，可能需要重启。") -ForegroundColor Green
                     } else {
-                        Write-Log "DISM failed to uninstall KB$kb. ExitCode: $($proc.ExitCode). Falling back to wusa.exe..." -Type "WARNING"
-                        Write-Host "  [-] DISM failed (ExitCode $($proc.ExitCode)). Attempting wusa.exe fallback..." -ForegroundColor Yellow
+                        Write-Log (Get-AppText "DISM failed to uninstall KB$kb. ExitCode: $($proc.ExitCode). Falling back to wusa.exe..." -Zh "DISM 无法卸载 KB$kb，退出代码：$($proc.ExitCode)。正在尝试 wusa.exe…") -Type "WARNING"
+                        Write-Host (Get-AppText "  [-] DISM failed (ExitCode $($proc.ExitCode)). Attempting wusa.exe fallback..." -Zh "  [-] DISM 执行失败（退出代码 $($proc.ExitCode)），正在尝试 wusa.exe…") -ForegroundColor Yellow
                     }
                 }
 
                 if (-not $dismSuccess) {
-                    Write-Host "  [!] A Windows dialog will appear. Please confirm the uninstallation if prompted." -ForegroundColor Cyan
+                    Write-Host (Get-AppText "  [!] A Windows dialog will appear. Please confirm the uninstallation if prompted." -Zh "  [!] 如果 Windows 显示确认窗口，请确认卸载操作。") -ForegroundColor Cyan
                     $proc = Start-Process wusa.exe -ArgumentList "/uninstall /kb:$kb /norestart" -Wait -PassThru
 
                     if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {
-                        Write-Log "KB$kb uninstalled via wusa." -Type "SUCCESS" -NoConsole
-                        Write-Host "  [+] KB$kb successfully uninstalled. (Reboot may be required)" -ForegroundColor Green
+                        Write-Log (Get-AppText "KB$kb uninstalled via wusa." -Zh "已通过 wusa 卸载 KB$kb。") -Type "SUCCESS" -NoConsole
+                        Write-Host (Get-AppText "  [+] KB$kb successfully uninstalled. (Reboot may be required)" -Zh "  [+] 已卸载 KB$kb，可能需要重启。") -ForegroundColor Green
                     } else {
-                        Write-Log "Wusa failed/cancelled for KB$kb. ExitCode: $($proc.ExitCode)" -Type "WARNING"
-                        Write-Host "  [-] Uninstallation failed or was cancelled. The update may be a permanent Security Update." -ForegroundColor Red
+                        Write-Log (Get-AppText "Wusa failed/cancelled for KB$kb. ExitCode: $($proc.ExitCode)" -Zh "wusa 卸载 KB$kb 失败或已取消，退出代码：$($proc.ExitCode)") -Type "WARNING"
+                        Write-Host (Get-AppText "  [-] Uninstallation failed or was cancelled. The update may be a permanent Security Update." -Zh "  [-] 卸载失败或已取消。该更新可能是无法卸载的安全更新。") -ForegroundColor Red
                     }
                 }
             }
-            catch { Write-Log "KB uninstall failed: $($_.Exception.Message)" -Type "ERROR" }
+            catch { Write-Log (Get-AppText "KB uninstall failed: $($_.Exception.Message)" -Zh "卸载 KB 更新失败：$($_.Exception.Message)") -Type "ERROR" }
         }
         '2' {
-            Write-Log "Pausing Windows Update for 35 days..." -Type "INFO"
+            Write-Log (Get-AppText "Pausing Windows Update for 35 days..." -Zh "正在暂停 Windows 更新 35 天…") -Type "INFO"
             try {
                 $wuPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
                 if (-not (Test-Path $wuPath)) { New-Item -Path $wuPath -Force | Out-Null }
@@ -3054,13 +3035,13 @@ function Manage-WindowsUpdate {
                 Set-SafeReg -Path $uxPath -Name PauseQualityUpdatesEndTime -Value $pauseEnd -Force -ErrorAction Stop
                 Set-SafeReg -Path $uxPath -Name PauseUpdatesExpiryTime -Value $pauseEnd -Force -ErrorAction Stop
 
-                Write-Host "  [+] Windows Update fully paused for 35 days (GPO and Settings UX overrides applied)." -ForegroundColor Green
-                Write-Log "Windows Update paused until $pauseEnd." -Type "SUCCESS"
+                Write-Host (Get-AppText "  [+] Windows Update fully paused for 35 days (GPO and Settings UX overrides applied)." -Zh "  [+] Windows 更新已暂停 35 天，已应用组策略和系统设置。") -ForegroundColor Green
+                Write-Log (Get-AppText "Windows Update paused until $pauseEnd." -Zh "Windows 更新已暂停至 $pauseEnd。") -Type "SUCCESS"
             }
-            catch { Write-Log "Failed to pause Windows Update: $($_.Exception.Message)" -Type "ERROR" }
+            catch { Write-Log (Get-AppText "Failed to pause Windows Update: $($_.Exception.Message)" -Zh "暂停 Windows 更新失败：$($_.Exception.Message)") -Type "ERROR" }
         }
         '3' {
-            Write-Log "Disabling Windows Update Services Permanently..." -Type "INFO"
+            Write-Log (Get-AppText "Disabling Windows Update Services Permanently..." -Zh "正在禁用 Windows 更新服务…") -Type "INFO"
             try {
                 $services = @("wuauserv", "UsoSvc", "bits")
                 foreach ($svc in $services) {
@@ -3079,15 +3060,15 @@ function Manage-WindowsUpdate {
                 if (-not (Test-Path $auPath)) { New-Item -Path $auPath -Force | Out-Null }
                 Set-SafeReg -Path $auPath -Name NoAutoUpdate -Value 1 -Type DWord -Force -ErrorAction Stop
 
-                Write-Log "Windows Update Services permanently disabled (Medic blocked)." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Core Windows Update services (wuauserv, UsoSvc, bits, WaaSMedicSvc) disabled." -ForegroundColor Green
-                Write-Host "  [+] Registry policy NoAutoUpdate forced to 1." -ForegroundColor Green
-                Write-Host "  [!] Security configurations will no longer be reverted by Windows Update." -ForegroundColor Yellow
+                Write-Log (Get-AppText "Windows Update Services permanently disabled (Medic blocked)." -Zh "Windows 更新服务已禁用（包括 Windows 更新运行状况服务）。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Core Windows Update services (wuauserv, UsoSvc, bits, WaaSMedicSvc) disabled." -Zh "  [+] Windows 更新核心服务（wuauserv、UsoSvc、bits、WaaSMedicSvc）已禁用。") -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Registry policy NoAutoUpdate forced to 1." -Zh "  [+] 注册表策略 NoAutoUpdate 已设置为 1。") -ForegroundColor Green
+                Write-Host (Get-AppText "  [!] Security configurations will no longer be reverted by Windows Update." -Zh "  [!] Windows 更新将不再还原这些安全设置。") -ForegroundColor Yellow
             }
-            catch { Write-Log "Failed to disable Windows Update: $($_.Exception.Message)" -Type "ERROR" }
+            catch { Write-Log (Get-AppText "Failed to disable Windows Update: $($_.Exception.Message)" -Zh "禁用 Windows 更新失败：$($_.Exception.Message)") -Type "ERROR" }
         }
         '4' {
-            Write-Log "Re-enabling Windows Update Services..." -Type "INFO"
+            Write-Log (Get-AppText "Re-enabling Windows Update Services..." -Zh "正在重新启用 Windows 更新服务…") -Type "INFO"
             try {
                 & sc.exe config wuauserv start= demand > $null 2>&1
                 & sc.exe config UsoSvc start= auto > $null 2>&1
@@ -3122,11 +3103,11 @@ function Manage-WindowsUpdate {
                     }
                 }
 
-                Write-Log "Windows Update Services restored to default startup types." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Windows Update services restored to default states." -ForegroundColor Green
-                Write-Host "  [+] Automatic Update and pause restrictions removed." -ForegroundColor Green
+                Write-Log (Get-AppText "Windows Update Services restored to default startup types." -Zh "Windows 更新服务已恢复默认启动类型。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Windows Update services restored to default states." -Zh "  [+] Windows 更新服务已恢复默认状态。") -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Automatic Update and pause restrictions removed." -Zh "  [+] 已移除自动更新和暂停更新的限制。") -ForegroundColor Green
             }
-            catch { Write-Log "Failed to restore Windows Update: $($_.Exception.Message)" -Type "ERROR" }
+            catch { Write-Log (Get-AppText "Failed to restore Windows Update: $($_.Exception.Message)" -Zh "恢复 Windows 更新失败：$($_.Exception.Message)") -Type "ERROR" }
         }
         default { return }
     }
@@ -3134,9 +3115,9 @@ function Manage-WindowsUpdate {
 
 function Sweep-OrphanedDrivers {
     Write-Host "`n  ======================================================================"
-    Write-Host "               ORPHANED DRIVER SWEEPER (pnputil)"
+    Write-Host (Get-AppText "               ORPHANED DRIVER SWEEPER (pnputil)" -Zh "               清理孤立的打印机驱动程序（pnputil）")
     Write-Host "  ======================================================================"
-    Write-Log "Scanning for orphaned printer drivers..." -Type "INFO"
+    Write-Log (Get-AppText "Scanning for orphaned printer drivers..." -Zh "正在查找孤立的打印机驱动程序…") -Type "INFO"
     try {
         # 1. Identify all drivers and INF files currently in use by installed printers
         $activePrinters = @(Get-Printer -ErrorAction SilentlyContinue)
@@ -3207,46 +3188,46 @@ function Sweep-OrphanedDrivers {
         $orphans = @($candidatePackages | Where-Object { $inUseOemInfs -notcontains $_.OemInf })
 
         if ($orphans.Count -gt 0) {
-            Write-Host "  [!] Found $($orphans.Count) orphaned (unused) printer driver package(s) in Driver Store:" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [!] Found $($orphans.Count) orphaned (unused) printer driver package(s) in Driver Store:" -Zh "  [!] 在驱动程序存储中发现 $($orphans.Count) 个未使用的打印机驱动程序包：") -ForegroundColor Yellow
             if ($inUseOemInfs.Count -gt 0) {
-                Write-Host "  [i] Protected active printer driver(s) skipped: $($inUseOemInfs -join ', ')" -ForegroundColor Cyan
+                Write-Host (Get-AppText "  [i] Protected active printer driver(s) skipped: $($inUseOemInfs -join ', ')" -Zh "  [i] 已跳过正在使用的打印机驱动程序：$($inUseOemInfs -join ', ')") -ForegroundColor Cyan
             }
             $orphans | Format-Table OemInf, Provider -AutoSize
-            $confirm = Read-Host "  [?] Force-delete these $($orphans.Count) orphaned printer driver(s)? (Y/N)"
+            $confirm = Read-Host (Get-AppText "  [?] Force-delete these $($orphans.Count) orphaned printer driver(s)? (Y/N)" -Zh "  [?] 是否强制删除这 $($orphans.Count) 个未使用的打印机驱动程序？（Y/N）")
             if ($confirm -match '^[yY]') {
                 $deletedCount = 0
                 foreach ($o in $orphans) {
-                    Write-Host "  [*] Removing $($o.OemInf) ($($o.Provider))..." -ForegroundColor Cyan
+                    Write-Host (Get-AppText "  [*] Removing $($o.OemInf) ($($o.Provider))..." -Zh "  [*] 正在删除 $($o.OemInf)（$($o.Provider)）…") -ForegroundColor Cyan
                     $LASTEXITCODE = 0
                     & pnputil.exe /delete-driver $o.OemInf /force 2>&1 | Out-Null
                     if ($LASTEXITCODE -eq 0) { $deletedCount++ }
                 }
-                Write-Log "Orphaned drivers purged: $deletedCount/$($orphans.Count) packages." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Cleanup complete ($deletedCount/$($orphans.Count) orphaned driver packages removed)." -ForegroundColor Green
+                Write-Log (Get-AppText "Orphaned drivers purged: $deletedCount/$($orphans.Count) packages." -Zh "已清理孤立驱动程序包：$deletedCount/$($orphans.Count)。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Cleanup complete ($deletedCount/$($orphans.Count) orphaned driver packages removed)." -Zh "  [+] 清理完成，已移除 $deletedCount/$($orphans.Count) 个孤立驱动程序包。") -ForegroundColor Green
             }
         }
         else {
             if ($inUseOemInfs.Count -gt 0) {
-                Write-Host "  [+] No orphaned printer drivers found ($($inUseOemInfs.Count) active driver package(s) are currently in use)." -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] No orphaned printer drivers found ($($inUseOemInfs.Count) active driver package(s) are currently in use)." -Zh "  [+] 未找到孤立的打印机驱动程序（当前有 $($inUseOemInfs.Count) 个驱动程序包正在使用）。") -ForegroundColor Green
             } else {
-                Write-Host "  [+] No orphaned printer drivers found in Driver Store." -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] No orphaned printer drivers found in Driver Store." -Zh "  [+] 驱动程序存储中未找到孤立的打印机驱动程序。") -ForegroundColor Green
             }
-            Write-Log "No orphaned drivers detected." -Type "SUCCESS" -NoConsole
+            Write-Log (Get-AppText "No orphaned drivers detected." -Zh "未检测到孤立驱动程序。") -Type "SUCCESS" -NoConsole
         }
     }
-    catch { Write-Log "Driver sweep failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Driver sweep failed: $($_.Exception.Message)" -Zh "清理驱动程序失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Force-KillDriverProcess {
     Write-Host "`n  ======================================================================"
-    Write-Host "               BYPASS 'DRIVER IS CURRENTLY IN USE'"
+    Write-Host (Get-AppText "               BYPASS 'DRIVER IS CURRENTLY IN USE'" -Zh "               解除「驱动程序正在使用」状态")
     Write-Host "  ======================================================================"
-    Write-Log "Force-killing driver isolation processes..." -Type "INFO"
-    Write-Host "  [!] WARNING: This will terminate all active print processing." -ForegroundColor Red
-    $confirm = Read-Host "  [?] Proceed? (Y/N)"
+    Write-Log (Get-AppText "Force-killing driver isolation processes..." -Zh "正在强制结束驱动程序隔离进程…") -Type "INFO"
+    Write-Host (Get-AppText "  [!] WARNING: This will terminate all active print processing." -Zh "  [!] 警告：此操作将中断正在处理的所有打印任务。") -ForegroundColor Red
+    $confirm = Read-Host (Get-AppText "  [?] Proceed? (Y/N)" -Zh "  [?] 是否继续？（Y/N）")
     if ($confirm -notmatch '^[yY]') { return }
     try {
-        Write-Host "  [*] Stopping Print Spooler..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Stopping Print Spooler..." -Zh "  [*] 正在停止打印后台处理服务…") -ForegroundColor Cyan
         Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
         Start-Sleep -Seconds 1
         $targets = @("PrintIsolationHost", "printfilterpipelinesvc", "splwow64")
@@ -3254,69 +3235,69 @@ function Force-KillDriverProcess {
             $running = Get-Process -Name $proc -ErrorAction SilentlyContinue
             if ($running) {
                 $running | Stop-Process -Force -ErrorAction SilentlyContinue
-                Write-Host "  [+] Terminated: $proc (PID: $($running.Id -join ', '))" -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Terminated: $proc (PID: $($running.Id -join ', '))" -Zh "  [+] 已结束 $proc（PID：$($running.Id -join ', ')）。") -ForegroundColor Green
             }
             else {
-                Write-Host "  [*] $proc not running." -ForegroundColor Cyan
+                Write-Host (Get-AppText "  [*] $proc not running." -Zh "  [*] $proc 未运行。") -ForegroundColor Cyan
             }
         }
         Start-Sleep -Seconds 2
         Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        Write-Log "Driver handles released. Spooler restarted." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] All driver handles released. You may now uninstall drivers." -ForegroundColor Green
+        Write-Log (Get-AppText "Driver handles released. Spooler restarted." -Zh "驱动程序句柄已释放，打印后台处理服务已重启。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] All driver handles released. You may now uninstall drivers." -Zh "  [+] 已释放全部驱动程序句柄，现在可以卸载驱动程序。") -ForegroundColor Green
     }
-    catch { Write-Log "Force-kill failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Force-kill failed: $($_.Exception.Message)" -Zh "强制结束进程失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Convert-WSDtoTCPIP {
     Write-Host "`n  ======================================================================"
-    Write-Host "               WSD to STANDARD TCP/IP PORT CONVERTER"
+    Write-Host (Get-AppText "               WSD to STANDARD TCP/IP PORT CONVERTER" -Zh "               将 WSD 端口转换为标准 TCP/IP 端口")
     Write-Host "  ======================================================================"
-    Write-Log "Scanning for WSD ports..." -Type "INFO"
+    Write-Log (Get-AppText "Scanning for WSD ports..." -Zh "正在检查 WSD 端口…") -Type "INFO"
     try {
         $wsdPorts = Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "WSD-*" }
         if (-not $wsdPorts) {
-            Write-Host "  [+] No WSD ports detected. All ports are stable." -ForegroundColor Green
-            Write-Log "No WSD ports found." -Type "SUCCESS"
+            Write-Host (Get-AppText "  [+] No WSD ports detected. All ports are stable." -Zh "  [+] 未检测到 WSD 端口。") -ForegroundColor Green
+            Write-Log (Get-AppText "No WSD ports found." -Zh "未找到 WSD 端口。") -Type "SUCCESS"
             return
         }
-        Write-Host "  [!] Found $($wsdPorts.Count) WSD port(s):" -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Found $($wsdPorts.Count) WSD port(s):" -Zh "  [!] 发现 $($wsdPorts.Count) 个 WSD 端口：") -ForegroundColor Yellow
         foreach ($wp in $wsdPorts) {
             $printerOnPort = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.PortName -eq $wp.Name }
             $printerName = if ($printerOnPort) { $printerOnPort.Name } else { "(unassigned)" }
-            Write-Host "      Port: $($wp.Name) | Printer: $printerName" -ForegroundColor Cyan
+            Write-Host (Get-AppText "      Port: $($wp.Name) | Printer: $printerName" -Zh "      端口：$($wp.Name) | 打印机：$printerName") -ForegroundColor Cyan
         }
-        $ip = Read-Host "`n  [?] Input the actual IP of the WSD printer (e.g., 192.168.1.100)"
+        $ip = Read-Host (Get-AppText "`n  [?] Input the actual IP of the WSD printer (e.g., 192.168.1.100)" -Zh "`n  [?] 请输入 WSD 打印机的实际 IP 地址（例如 192.168.1.100）")
         if (-not $ip) { return }
         $newPortName = "IP_$ip"
         if (-not (Get-PrinterPort -Name $newPortName -ErrorAction SilentlyContinue)) {
             Add-PrinterPort -Name $newPortName -PrinterHostAddress $ip -ErrorAction Stop
-            Write-Host "  [+] TCP/IP Port $newPortName created." -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] TCP/IP Port $newPortName created." -Zh "  [+] 已创建 TCP/IP 端口 $newPortName。") -ForegroundColor Green
         }
         $printerToMove = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.PortName -like "WSD-*" } | Select-Object -First 1
         if ($printerToMove) {
             Set-Printer -Name $printerToMove.Name -PortName $newPortName -ErrorAction Stop
-            Write-Log "Printer $($printerToMove.Name) migrated from WSD to TCP/IP ($ip)." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] $($printerToMove.Name) migrated to $newPortName." -ForegroundColor Green
+            Write-Log (Get-AppText "Printer $($printerToMove.Name) migrated from WSD to TCP/IP ($ip)." -Zh "打印机 $($printerToMove.Name) 已从 WSD 迁移到 TCP/IP（$ip）。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] $($printerToMove.Name) migrated to $newPortName." -Zh "  [+] $($printerToMove.Name) 已迁移到 $newPortName。") -ForegroundColor Green
         }
     }
-    catch { Write-Log "WSD conversion failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "WSD conversion failed: $($_.Exception.Message)" -Zh "转换 WSD 端口失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Reset-NetworkSockets {
     Write-Host "`n  ======================================================================"
-    Write-Host "               NETWORK SOCKET RE-INIT (SELECTIVE PURGE)"
+    Write-Host (Get-AppText "               NETWORK SOCKET RE-INIT (SELECTIVE PURGE)" -Zh "               初始化网络套接字（定向清理）")
     Write-Host "  ======================================================================"
-    Write-Log "Performing selective network socket cleanup..." -Type "INFO"
+    Write-Log (Get-AppText "Performing selective network socket cleanup..." -Zh "正在定向清理网络套接字…") -Type "INFO"
     try {
-        Write-Host "  [*] Scanning for stuck SMB/RPC connections..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Scanning for stuck SMB/RPC connections..." -Zh "  [*] 正在检查是否有卡住的 SMB/RPC 连接…") -ForegroundColor Cyan
         $stuck445 = & netstat -ano 2>&1 | Select-String ":445\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)"
         $stuck135 = & netstat -ano 2>&1 | Select-String ":135\s.*(ESTABLISHED|TIME_WAIT|CLOSE_WAIT)"
         $totalStuck = 0
-        if ($stuck445) { $totalStuck += $stuck445.Count; Write-Host "  [!] Port 445 (SMB): $($stuck445.Count) stuck connections" -ForegroundColor Yellow }
-        if ($stuck135) { $totalStuck += $stuck135.Count; Write-Host "  [!] Port 135 (RPC): $($stuck135.Count) stuck connections" -ForegroundColor Yellow }
-        if ($totalStuck -eq 0) { Write-Host "  [+] No stuck connections detected." -ForegroundColor Green }
-        Write-Host "  [*] Safely clearing user-mode SMB sessions & NetBIOS cache..." -ForegroundColor Cyan
+        if ($stuck445) { $totalStuck += $stuck445.Count; Write-Host (Get-AppText "  [!] Port 445 (SMB): $($stuck445.Count) stuck connections" -Zh "  [!] 445 端口（SMB）：有 $($stuck445.Count) 个卡住的连接") -ForegroundColor Yellow }
+        if ($stuck135) { $totalStuck += $stuck135.Count; Write-Host (Get-AppText "  [!] Port 135 (RPC): $($stuck135.Count) stuck connections" -Zh "  [!] 135 端口（RPC）：有 $($stuck135.Count) 个卡住的连接") -ForegroundColor Yellow }
+        if ($totalStuck -eq 0) { Write-Host (Get-AppText "  [+] No stuck connections detected." -Zh "  [+] 未发现卡住的连接。") -ForegroundColor Green }
+        Write-Host (Get-AppText "  [*] Safely clearing user-mode SMB sessions & NetBIOS cache..." -Zh "  [*] 正在清理用户模式的 SMB 会话和 NetBIOS 缓存…") -ForegroundColor Cyan
         try { & net.exe use * /delete /y > $null 2>&1 } catch {}
         $LASTEXITCODE = 0; & nbtstat.exe -R > $null 2>&1
         $LASTEXITCODE = 0; & nbtstat.exe -RR > $null 2>&1
@@ -3324,30 +3305,30 @@ function Reset-NetworkSockets {
         $LASTEXITCODE = 0; & ipconfig.exe /flushdns > $null 2>&1
         $LASTEXITCODE = 0; & ipconfig.exe /registerdns > $null 2>&1
         $LASTEXITCODE = 0; & arp.exe -d * > $null 2>&1
-        Write-Log "Network sockets selectively purged. $totalStuck connections cleared without service disruption." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Socket and session cleanup complete (Zero service restarts)." -ForegroundColor Green
+        Write-Log (Get-AppText "Network sockets selectively purged. $totalStuck connections cleared without service disruption." -Zh "已定向清理 $totalStuck 个网络连接，未中断服务。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Socket and session cleanup complete (Zero service restarts)." -Zh "  [+] 套接字和会话清理已完成，未重启服务。") -ForegroundColor Green
     }
-    catch { Write-Log "Socket re-init failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Socket re-init failed: $($_.Exception.Message)" -Zh "重新初始化套接字失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Rescue-NetworkProfile {
     Write-Host "`n  ======================================================================"
-    Write-Host "               RESCUE NETWORK PROFILE (AUTO-DETECT & WATCHDOG)"
+    Write-Host (Get-AppText "               RESCUE NETWORK PROFILE (AUTO-DETECT & WATCHDOG)" -Zh "               恢复网络配置文件（自动检测和监控）")
     Write-Host "  ======================================================================"
-    Write-Log "Rescuing network profile..." -Type "INFO"
+    Write-Log (Get-AppText "Rescuing network profile..." -Zh "正在恢复网络配置文件…") -Type "INFO"
     try {
         $profiles = Get-NetConnectionProfile -ErrorAction SilentlyContinue
         $publicFound = $false
         foreach ($p in $profiles) {
             if ($p.NetworkCategory -eq 'Public') {
                 $publicFound = $true
-                Write-Host "  [!] Public profile detected on: $($p.InterfaceAlias)" -ForegroundColor Red
+                Write-Host (Get-AppText "  [!] Public profile detected on: $($p.InterfaceAlias)" -Zh "  [!] 检测到公用网络配置文件：$($p.InterfaceAlias)") -ForegroundColor Red
                 Set-NetConnectionProfile -InterfaceAlias $p.InterfaceAlias -NetworkCategory Private -ErrorAction SilentlyContinue
-                Write-Host "  [+] Forced to Private: $($p.InterfaceAlias)" -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Forced to Private: $($p.InterfaceAlias)" -Zh "  [+] 已强制切换为专用网络：$($p.InterfaceAlias)") -ForegroundColor Green
             }
         }
-        if (-not $publicFound) { Write-Host "  [+] All profiles are already Private/Domain. No action needed." -ForegroundColor Green }
-        $deployWatchdog = Read-Host "`n  [?] Deploy Network Profile Watchdog (checks every 10 min)? (Y/N)"
+        if (-not $publicFound) { Write-Host (Get-AppText "  [+] All profiles are already Private/Domain. No action needed." -Zh "  [+] 所有网络已处于专用或域网络配置，无需操作。") -ForegroundColor Green }
+        $deployWatchdog = Read-Host (Get-AppText "`n  [?] Deploy Network Profile Watchdog (checks every 10 min)? (Y/N)" -Zh "`n  [?] 是否部署网络配置监控任务（每 10 分钟检查一次）？（Y/N）")
         if ($deployWatchdog -match '^[yY]') {
             $cmd = "powershell.exe -WindowStyle Hidden -Command \`"Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' } | Set-NetConnectionProfile -NetworkCategory Private\`""
             & schtasks.exe /create /tn "NetworkProfileWatchdog" /tr $cmd /sc minute /mo 10 /ru "SYSTEM" /rl HIGHEST /f > $null 2>&1
@@ -3357,44 +3338,44 @@ function Rescue-NetworkProfile {
                     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
                     Set-ScheduledTask -TaskName "NetworkProfileWatchdog" -Settings $settings -ErrorAction SilentlyContinue | Out-Null
                 } catch {}
-                Write-Log "Network Profile Watchdog deployed (indefinite repetition)." -Type "SUCCESS" -NoConsole
-                Write-Host "  [+] Watchdog deployed. Profile enforced to Private every 10 minutes." -ForegroundColor Green
+                Write-Log (Get-AppText "Network Profile Watchdog deployed (indefinite repetition)." -Zh "网络配置监控任务已部署，并将持续运行。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Watchdog deployed. Profile enforced to Private every 10 minutes." -Zh "  [+] 监控已部署，每 10 分钟检查并应用专用网络配置。") -ForegroundColor Green
             } else {
-                Write-Log "Failed to deploy Network Profile Watchdog. schtasks returned exit code $LASTEXITCODE" -Type "ERROR"
+                Write-Log (Get-AppText "Failed to deploy Network Profile Watchdog. schtasks returned exit code $LASTEXITCODE" -Zh "部署网络配置监控失败。schtasks 退出代码：$LASTEXITCODE") -Type "ERROR"
             }
         }
     }
-    catch { Write-Log "Network rescue failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Network rescue failed: $($_.Exception.Message)" -Zh "恢复网络配置失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Remove-GhostUSBPrinters {
     Write-Host "`n  ======================================================================"
-    Write-Host "               GHOST USB PORT & COPY ELIMINATOR"
+    Write-Host (Get-AppText "               GHOST USB PORT & COPY ELIMINATOR" -Zh "               清理残留 USB 端口和重复打印机")
     Write-Host "  ======================================================================"
-    Write-Log "Scanning for ghost USB printers and duplicates..." -Type "INFO"
+    Write-Log (Get-AppText "Scanning for ghost USB printers and duplicates..." -Zh "正在查找残留或重复的 USB 打印机…") -Type "INFO"
     try {
         $allPrinters = @(Get-Printer -ErrorAction SilentlyContinue)
         $ghosts = @($allPrinters | Where-Object { $_.Name -match '\(Copy \d+\)' -or $_.Name -match ' - Copy' -or $_.Name -match 'Copy \d+$' })
         $activePorts = @(($allPrinters | Where-Object { $_.Name -notmatch 'Copy' }).PortName)
         $deadUSB = @(Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "USB*" -and $_.Name -notin $activePorts })
         if ($ghosts.Count -eq 0 -and $deadUSB.Count -eq 0) {
-            Write-Host "  [+] No ghost printers or dead USB ports detected." -ForegroundColor Green
-            Write-Log "No ghost devices found." -Type "SUCCESS"
+            Write-Host (Get-AppText "  [+] No ghost printers or dead USB ports detected." -Zh "  [+] 未检测到残留打印机或失效的 USB 端口。") -ForegroundColor Green
+            Write-Log (Get-AppText "No ghost devices found." -Zh "未检测到残留设备。") -Type "SUCCESS"
             return
         }
         if ($ghosts.Count -gt 0) {
-            Write-Host "  [!] Duplicate/Ghost printers found:" -ForegroundColor Yellow
-            foreach ($g in $ghosts) { Write-Host "      - $($g.Name) [Port: $($g.PortName)]" -ForegroundColor Red }
+            Write-Host (Get-AppText "  [!] Duplicate/Ghost printers found:" -Zh "  [!] 检测到重复或残留的打印机：") -ForegroundColor Yellow
+            foreach ($g in $ghosts) { Write-Host (Get-AppText "      - $($g.Name) [Port: $($g.PortName)]" -Zh "      - $($g.Name) [端口：$($g.PortName)]") -ForegroundColor Red }
         }
         if ($deadUSB.Count -gt 0) {
-            Write-Host "  [!] Dead USB ports found:" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [!] Dead USB ports found:" -Zh "  [!] 检测到失效的 USB 端口：") -ForegroundColor Yellow
             foreach ($u in $deadUSB) { Write-Host "      - $($u.Name)" -ForegroundColor Red }
         }
-        $confirm = Read-Host "`n  [?] Remove all ghost printers and dead USB ports? (Y/N)"
+        $confirm = Read-Host (Get-AppText "`n  [?] Remove all ghost printers and dead USB ports? (Y/N)" -Zh "`n  [?] 是否删除所有残留打印机和失效的 USB 端口？（Y/N）")
         if ($confirm -match '^[yY]') {
             foreach ($g in $ghosts) {
                 Remove-Printer -Name $g.Name -ErrorAction SilentlyContinue
-                Write-Host "  [+] Removed printer: $($g.Name)" -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Removed printer: $($g.Name)" -Zh "  [+] 已移除打印机：$($g.Name)") -ForegroundColor Green
             }
             $needsSpoolerRestart = $false
             foreach ($u in $deadUSB) {
@@ -3407,7 +3388,7 @@ function Remove-GhostUSBPrinters {
                     $usbReg = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\USB Monitor\Ports\$portName"
                     if (Test-Path $usbReg) {
                         if (-not $needsSpoolerRestart) {
-                            Write-Host "  [*] Stopping Print Spooler to release USB port locks..." -ForegroundColor Cyan
+                            Write-Host (Get-AppText "  [*] Stopping Print Spooler to release USB port locks..." -Zh "  [*] 正在停止打印后台处理服务，以解除 USB 端口占用…") -ForegroundColor Cyan
                             Stop-Service spooler -Force -ErrorAction SilentlyContinue
                             $needsSpoolerRestart = $true
                         }
@@ -3416,29 +3397,29 @@ function Remove-GhostUSBPrinters {
                     }
                 }
                 if ($portDeleted) {
-                    Write-Host "  [+] Removed and verified port: $portName" -ForegroundColor Green
+                    Write-Host (Get-AppText "  [+] Removed and verified port: $portName" -Zh "  [+] 已删除并验证端口：$portName") -ForegroundColor Green
                 } else {
-                    Write-Host "  [-] Could not remove port: $portName (PnP device locked by active hardware)" -ForegroundColor Yellow
+                    Write-Host (Get-AppText "  [-] Could not remove port: $portName (PnP device locked by active hardware)" -Zh "  [-] 无法删除端口 $portName（即插即用设备被正在使用的硬件锁定）。") -ForegroundColor Yellow
                 }
             }
             if ($needsSpoolerRestart) {
                 Start-Sleep -Milliseconds 500
                 Start-Service spooler -ErrorAction SilentlyContinue
-                Write-Host "  [+] Print Spooler restarted. Port configuration refreshed." -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Print Spooler restarted. Port configuration refreshed." -Zh "  [+] 打印后台处理服务已重启，端口配置已刷新。") -ForegroundColor Green
             }
-            Write-Log "Ghost cleanup: $($ghosts.Count) printers, $($deadUSB.Count) ports processed." -Type "SUCCESS"
+            Write-Log (Get-AppText "Ghost cleanup: $($ghosts.Count) printers, $($deadUSB.Count) ports processed." -Zh "残留设备清理：处理了 $($ghosts.Count) 台打印机和 $($deadUSB.Count) 个端口。") -Type "SUCCESS"
         }
     }
-    catch { Write-Log "Ghost USB cleanup failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Ghost USB cleanup failed: $($_.Exception.Message)" -Zh "清理残留 USB 设备失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Nuke-PrintQueue {
-    Write-Log "Executing Force Purge on Print Queue..." -Type "INFO"
+    Write-Log (Get-AppText "Executing Force Purge on Print Queue..." -Zh "正在强制清除打印队列…") -Type "INFO"
     Write-Host "`n  ======================================================================"
-    Write-Host "                FORCE PURGE PRINT QUEUE"
+    Write-Host (Get-AppText "                FORCE PURGE PRINT QUEUE" -Zh "                强制清除打印队列")
     Write-Host "  ======================================================================"
     try {
-        Write-Host "  [*] Terminating Print Spooler and all child processes..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Terminating Print Spooler and all child processes..." -Zh "  [*] 正在停止打印后台处理服务及其所有子进程…") -ForegroundColor Cyan
         Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
         Start-Sleep -Milliseconds 500
         Get-Process -Name "PrintIsolationHost", "printfilterpipelinesvc", "splwow64" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -3454,41 +3435,41 @@ function Nuke-PrintQueue {
         if (-not (Test-Path $spoolDir)) { New-Item -ItemType Directory -Path $spoolDir -Force | Out-Null }
         Start-Sleep -Seconds 1
         Start-Service spooler -ErrorAction Stop -WarningAction SilentlyContinue
-        Write-Log "Force Purge complete. $totalFiles corrupt spool files cleared." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Print Queue cleared. $totalFiles stale files purged. Spooler restarted." -ForegroundColor Green
+        Write-Log (Get-AppText "Force Purge complete. $totalFiles corrupt spool files cleared." -Zh "强制清理完成，已清除 $totalFiles 个损坏的队列文件。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Print Queue cleared. $totalFiles stale files purged. Spooler restarted." -Zh "  [+] 已清空队列并清除 $totalFiles 个残留文件，打印后台处理服务已重启。") -ForegroundColor Green
     }
-    catch { Write-Log "Force Purge failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Force Purge failed: $($_.Exception.Message)" -Zh "强制清空打印队列失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Reset-SpoolerDependencyRegistry {
-    Write-Log "Resetting Spooler DependOnService via direct registry write..." -Type "INFO"
+    Write-Log (Get-AppText "Resetting Spooler DependOnService via direct registry write..." -Zh "正在通过注册表重置打印后台处理服务的 DependOnService…") -Type "INFO"
     try {
         $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Spooler"
         $current = (Get-ItemProperty $regPath -ErrorAction SilentlyContinue).DependOnService
         if ($current) {
-            Write-Host "  [*] Current dependencies: $($current -join ', ')" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [*] Current dependencies: $($current -join ', ')" -Zh "  [*] 当前依赖：$($current -join ', ')") -ForegroundColor Yellow
         }
         Set-SafeReg -Path $regPath -Name DependOnService -Value @("RPCSS","http") -Type MultiString -Force -ErrorAction Stop
-        Write-Log "Spooler DependOnService reset to factory defaults (RPCSS, http)." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Spooler dependencies reset to: RPCSS, http" -ForegroundColor Green
-        Write-Host "  [*] Restarting Spooler to apply..." -ForegroundColor Cyan
+        Write-Log (Get-AppText "Spooler DependOnService reset to factory defaults (RPCSS, http)." -Zh "已将打印后台处理服务依赖恢复为默认值（RPCSS、http）。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Spooler dependencies reset to: RPCSS, http" -Zh "  [+] 打印后台处理服务依赖已重置：RPCSS、http") -ForegroundColor Green
+        Write-Host (Get-AppText "  [*] Restarting Spooler to apply..." -Zh "  [*] 正在重启打印后台处理服务以应用设置…") -ForegroundColor Cyan
         Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
     }
-    catch { Write-Log "Dependency registry reset failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Dependency registry reset failed: $($_.Exception.Message)" -Zh "重置服务依赖注册表项失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Inject-CrossUserCredentials {
     Write-Host "`n  ======================================================================"
-    Write-Host "               CROSS-USER CREDENTIAL MAPPING"
+    Write-Host (Get-AppText "               CROSS-USER CREDENTIAL MAPPING" -Zh "               为所有用户添加凭据")
     Write-Host "  ======================================================================"
-    Write-Host "  [!] WARNING: This injects credentials into ALL user profiles on this PC." -ForegroundColor Red
-    Write-Log "Cross-User Credential Mapping initiated..." -Type "INFO"
-    $ip = Read-Host "  [?] Target IP/Hostname (e.g., 192.168.1.10)"
+    Write-Host (Get-AppText "  [!] WARNING: This injects credentials into ALL user profiles on this PC." -Zh "  [!] 警告：此操作会向此电脑上的所有用户配置文件写入凭据。") -ForegroundColor Red
+    Write-Log (Get-AppText "Cross-User Credential Mapping initiated..." -Zh "正在为多个用户添加凭据…") -Type "INFO"
+    $ip = Read-Host (Get-AppText "  [?] Target IP/Hostname (e.g., 192.168.1.10)" -Zh "  [?] 目标 IP 地址或主机名（例如 192.168.1.10）")
     if ($null -ne $ip) { $ip = $ip.Trim() }
-    $usr = Read-Host "  [?] Username on Target Host"
+    $usr = Read-Host (Get-AppText "  [?] Username on Target Host" -Zh "  [?] 目标主机上的用户名")
     if ($null -ne $usr) { $usr = $usr.Trim() }
-    $pass = Read-Host "  [?] Password on Target Host (Visible Text)"
-    if (-not $ip -or -not $usr) { Write-Host "  [-] Cancelled." -ForegroundColor Red; return }
+    $pass = Read-Host (Get-AppText "  [?] Password on Target Host (Visible Text)" -Zh "  [?] 目标主机上的密码（明文显示）")
+    if (-not $ip -or -not $usr) { Write-Host (Get-AppText "  [-] Cancelled." -Zh "  [-] 已取消。") -ForegroundColor Red; return }
     try {
         # Dual-binding: Resolve both Hostname and IP address simultaneously
         $targets = @($ip)
@@ -3500,7 +3481,7 @@ function Inject-CrossUserCredentials {
             }
         } catch {}
         $targets = @($targets | Select-Object -Unique | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        Write-Host "  [*] Targets to bind: $($targets -join ', ')" -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Targets to bind: $($targets -join ', ')" -Zh "  [*] 将添加凭据的目标：$($targets -join ', ')") -ForegroundColor Cyan
 
         $profiles = Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-' }
         $injected = 0
@@ -3510,7 +3491,7 @@ function Inject-CrossUserCredentials {
             $profilePath = (Get-ItemProperty $usrProf.PSPath -ErrorAction SilentlyContinue).ProfileImagePath
             if (-not $profilePath) { continue }
             $userName = Split-Path $profilePath -Leaf
-            Write-Host "  [*] Injecting credential for user: $userName ($sid)..." -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Injecting credential for user: $userName ($sid)..." -Zh "  [*] 正在为用户 $userName（$sid）添加凭据…") -ForegroundColor Cyan
 
             # For currently active user, inject directly without attempting to load locked NTUSER.DAT
             if ($currentUserSID -and $sid -eq $currentUserSID) {
@@ -3519,7 +3500,7 @@ function Inject-CrossUserCredentials {
                         Start-Process -FilePath "cmdkey.exe" -ArgumentList "/add:$tgt", "/user:$usr", "/pass:`"$pass`"" -WindowStyle Hidden -Wait -PassThru | Out-Null
                     }
                     $injected++
-                    Write-Log "Injected credentials directly for current active user $userName." -Type "SUCCESS"
+                    Write-Log (Get-AppText "Injected credentials directly for current active user $userName." -Zh "已为当前登录用户 $userName 直接添加凭据。") -Type "SUCCESS"
                     continue
                 } catch {}
             }
@@ -3545,10 +3526,10 @@ function Inject-CrossUserCredentials {
                         $runOncePath = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\RunOnce"
                         if (-not (Test-Path $runOncePath)) { New-Item -Path $runOncePath -Force | Out-Null }
                         Set-SafeReg -Path $runOncePath -Name "PrinterCredFix" -Value "`"$credScript`"" -Type String -Force -ErrorAction Stop
-                        Write-Log "Injected RunOnce credential command for $userName." -Type "SUCCESS"
+                        Write-Log (Get-AppText "Injected RunOnce credential command for $userName." -Zh "已为 $userName 写入 RunOnce 凭据命令。") -Type "SUCCESS"
                         $injected++
                     } catch {
-                        Write-Log "Failed to write RunOnce registry for ${userName}: $($_.Exception.Message)" -Type "ERROR"
+                        Write-Log (Get-AppText "Failed to write RunOnce registry for ${userName}: $($_.Exception.Message)" -Zh "无法为 $userName 写入 RunOnce 注册表项：$($_.Exception.Message)") -Type "ERROR"
                     }
                     $runOncePath = $null
 
@@ -3567,11 +3548,11 @@ function Inject-CrossUserCredentials {
                             Start-Sleep -Milliseconds 250
                         }
                         if (-not $unloaded) {
-                            Write-Log "Failed to unload registry hive for $userName ($sid) after 5 attempts." -Type "WARNING"
+                            Write-Log (Get-AppText "Failed to unload registry hive for $userName ($sid) after 5 attempts." -Zh "尝试 5 次后仍无法卸载 $userName（$sid）的注册表配置单元。") -Type "WARNING"
                         }
                     }
                 } else {
-                    Write-Log "Failed to load registry hive for $userName ($sid)." -Type "ERROR"
+                    Write-Log (Get-AppText "Failed to load registry hive for $userName ($sid)." -Zh "无法加载 $userName（$sid）的注册表配置单元。") -Type "ERROR"
                 }
             }
         }
@@ -3588,58 +3569,58 @@ function Inject-CrossUserCredentials {
             Start-Sleep -Seconds 2
             & schtasks.exe /delete /tn "PrinterCredSystemInject" /f > $null 2>&1
             if (Test-Path $sysBatch) { Remove-Item -Path $sysBatch -Force -ErrorAction SilentlyContinue }
-            Write-Log "Injected credentials into SYSTEM vault for: $($targets -join ', ')." -Type "SUCCESS"
-            Write-Host "  [+] Credentials injected into SYSTEM vault (Print Spooler service context)." -ForegroundColor Green
+            Write-Log (Get-AppText "Injected credentials into SYSTEM vault for: $($targets -join ', ')." -Zh "已将目标 $($targets -join ', ') 的凭据写入 SYSTEM 凭据库。") -Type "SUCCESS"
+            Write-Host (Get-AppText "  [+] Credentials injected into SYSTEM vault (Print Spooler service context)." -Zh "  [+] 已将凭据添加到打印后台处理服务使用的 SYSTEM 凭据库。") -ForegroundColor Green
         } catch {
-            Write-Log "SYSTEM vault injection skipped/failed: $($_.Exception.Message)" -Type "WARNING"
+            Write-Log (Get-AppText "SYSTEM vault injection skipped/failed: $($_.Exception.Message)" -Zh "添加 SYSTEM 凭据已跳过或失败：$($_.Exception.Message)") -Type "WARNING"
         }
 
-        Write-Log "Credentials injected for $injected user profiles & SYSTEM vault." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Credentials injected into $injected user profiles and SYSTEM vault." -ForegroundColor Green
+        Write-Log (Get-AppText "Credentials injected for $injected user profiles & SYSTEM vault." -Zh "已将凭据添加到 $injected 个用户配置文件和 SYSTEM 凭据库。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Credentials injected into $injected user profiles and SYSTEM vault." -Zh "  [+] 已将凭据添加到 $injected 个用户配置文件和 SYSTEM 凭据库。") -ForegroundColor Green
         $pass = ""
     }
-    catch { Write-Log "Cross-user credential injection failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Cross-user credential injection failed: $($_.Exception.Message)" -Zh "为多个用户添加凭据失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Force-DefaultPrinterRegistry {
     Write-Host "`n  ======================================================================"
-    Write-Host "               FORCE-SET DEFAULT PRINTER (REGISTRY BYPASS 0x00000709)"
+    Write-Host (Get-AppText "               FORCE-SET DEFAULT PRINTER (REGISTRY BYPASS 0x00000709)" -Zh "               强制设置默认打印机（通过注册表处理 0x00000709）")
     Write-Host "  ======================================================================"
-    Write-Log "Force-setting default printer via registry injection..." -Type "INFO"
+    Write-Log (Get-AppText "Force-setting default printer via registry injection..." -Zh "正在通过注册表强制设置默认打印机…") -Type "INFO"
     try {
         $regWin = "HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows"
         Set-SafeReg -Path $regWin -Name LegacyDefaultPrinterMode -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
         $printers = @(Get-Printer -ErrorAction Stop)
-        if (-not $printers -or $printers.Count -eq 0) { Write-Host "  [-] No printers found." -ForegroundColor Red; return }
+        if (-not $printers -or $printers.Count -eq 0) { Write-Host (Get-AppText "  [-] No printers found." -Zh "  [-] 未找到打印机。") -ForegroundColor Red; return }
         $idx = 1
         foreach ($p in $printers) {
-            Write-Host "  [$idx] $($p.Name) | Port: $($p.PortName)" -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [$idx] $($p.Name) | Port: $($p.PortName)" -Zh "  [$idx] $($p.Name) | 端口：$($p.PortName)") -ForegroundColor Cyan
             $idx++
         }
-        $sel = Read-Host "`n  [?] Select printer number to force as default"
+        $sel = Read-Host (Get-AppText "`n  [?] Select printer number to force as default" -Zh "`n  [?] 选择要强制设为默认的打印机编号")
         $selIdx = -1
-        try { $selIdx = [int]$sel - 1 } catch { Write-Host "  [-] Invalid input." -ForegroundColor Red; return }
-        if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host "  [-] Invalid selection." -ForegroundColor Red; return }
+        try { $selIdx = [int]$sel - 1 } catch { Write-Host (Get-AppText "  [-] Invalid input." -Zh "  [-] 输入无效。") -ForegroundColor Red; return }
+        if ($selIdx -lt 0 -or $selIdx -ge $printers.Count) { Write-Host (Get-AppText "  [-] Invalid selection." -Zh "  [-] 选择无效。") -ForegroundColor Red; return }
         $target = $printers[$selIdx]
         $deviceStr = "$($target.Name),winspool,$($target.PortName):"
         Set-SafeReg -Path $regWin -Name Device -Value $deviceStr -Type String -Force -ErrorAction Stop
-        Write-Log "Default printer forced via registry: $($target.Name)" -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Default printer set to: $($target.Name) (Registry bypass applied)." -ForegroundColor Green
+        Write-Log (Get-AppText "Default printer forced via registry: $($target.Name)" -Zh "已通过注册表强制设置默认打印机：$($target.Name)") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Default printer set to: $($target.Name) (Registry bypass applied)." -Zh "  [+] 已通过注册表将 $($target.Name) 设为默认打印机。") -ForegroundColor Green
     }
-    catch { Write-Log "Registry default printer failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Registry default printer failed: $($_.Exception.Message)" -Zh "通过注册表设置默认打印机失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Sanitize-PrinterShareName {
     param([switch]$NoBanner)
-    Write-Log "Scanning for unsanitary printer share names..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Scanning for unsanitary printer share names..." -Zh "正在检查打印机共享名是否包含不合规字符…") -Type "INFO" -NoConsole
     if (-not $NoBanner) {
         Write-Host "`n  ======================================================================"
-        Write-Host "               AUTO-SANITIZE PRINTER SHARE NAME"
+        Write-Host (Get-AppText "               AUTO-SANITIZE PRINTER SHARE NAME" -Zh "               自动规范打印机共享名")
         Write-Host "  ======================================================================"
     }
     try {
         $shared = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Shared -eq $true }
-        if (-not $shared) { Write-Host "  [+] No shared printers found." -ForegroundColor Yellow; return }
+        if (-not $shared) { Write-Host (Get-AppText "  [+] No shared printers found." -Zh "  [+] 未找到共享打印机。") -ForegroundColor Yellow; return }
         $fixed = 0
         foreach ($p in $shared) {
             $original = $p.ShareName
@@ -3650,28 +3631,28 @@ function Sanitize-PrinterShareName {
                 $fixed++
             }
             else {
-                Write-Host "  [+] $original (clean)" -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] $original (clean)" -Zh "  [+] $original（名称合规）") -ForegroundColor Green
             }
         }
         if ($fixed -gt 0) {
-            Write-Log "Sanitized $fixed printer share names." -Type "SUCCESS" -NoConsole
-            Write-Host "`n  [+] $fixed share name(s) sanitized." -ForegroundColor Green
+            Write-Log (Get-AppText "Sanitized $fixed printer share names." -Zh "已规范 $fixed 个打印机共享名。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "`n  [+] $fixed share name(s) sanitized." -Zh "`n  [+] 已规范 $fixed 个共享名。") -ForegroundColor Green
         }
         else {
-            Write-Host "`n  [+] All share names are already clean." -ForegroundColor Green
-            Write-Log "All share names clean." -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "`n  [+] All share names are already clean." -Zh "`n  [+] 所有共享名均已合规。") -ForegroundColor Green
+            Write-Log (Get-AppText "All share names clean." -Zh "所有共享名均合规。") -Type "SUCCESS" -NoConsole
         }
     }
-    catch { Write-Log "Share name sanitization failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Share name sanitization failed: $($_.Exception.Message)" -Zh "规范打印机共享名失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Fix-BrowserPrintSandbox {
-    Write-Log "Resetting browser print sandbox (Chromium)..." -Type "INFO"
+    Write-Log (Get-AppText "Resetting browser print sandbox (Chromium)..." -Zh "正在重置 Chromium 浏览器的打印沙盒…") -Type "INFO"
     Write-Host "`n  ======================================================================"
-    Write-Host "               BROWSER PRINT SANDBOX FIX (CHROMIUM)"
+    Write-Host (Get-AppText "               BROWSER PRINT SANDBOX FIX (CHROMIUM)" -Zh "               修复 Chromium 浏览器的打印沙盒")
     Write-Host "  ======================================================================"
     try {
-        Write-Host "  [*] Terminating browser processes..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Terminating browser processes..." -Zh "  [*] 正在结束浏览器进程…") -ForegroundColor Cyan
         Get-Process -Name "chrome", "msedge" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 2
         $cleared = 0
@@ -3679,25 +3660,25 @@ function Fix-BrowserPrintSandbox {
         $edgePrintDir = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache"
         if (Test-Path $chromePrintDir) {
             Remove-Item "$chromePrintDir\*" -Force -Recurse -ErrorAction SilentlyContinue
-            $cleared++; Write-Host "  [+] Chrome cache cleared." -ForegroundColor Green
+            $cleared++; Write-Host (Get-AppText "  [+] Chrome cache cleared." -Zh "  [+] Chrome 缓存已清除。") -ForegroundColor Green
         }
         if (Test-Path $edgePrintDir) {
             Remove-Item "$edgePrintDir\*" -Force -Recurse -ErrorAction SilentlyContinue
-            $cleared++; Write-Host "  [+] Edge cache cleared." -ForegroundColor Green
+            $cleared++; Write-Host (Get-AppText "  [+] Edge cache cleared." -Zh "  [+] Edge 缓存已清除。") -ForegroundColor Green
         }
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.windows.printdialog_cw5n1h2txyewy" 2>&1 | Out-Null
         & CheckNetIsolation.exe LoopbackExempt -a -n="microsoft.microsoftedge_8wekyb3d8bbwe" 2>&1 | Out-Null
         Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        Write-Log "Browser print sandbox reset. $cleared browser cache(s) cleared." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Browser print sandbox reset complete. Restart your browser." -ForegroundColor Green
+        Write-Log (Get-AppText "Browser print sandbox reset. $cleared browser cache(s) cleared." -Zh "浏览器打印沙盒已重置，已清除 $cleared 个浏览器的缓存。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Browser print sandbox reset complete. Restart your browser." -Zh "  [+] 浏览器打印沙盒已重置，请重启浏览器。") -ForegroundColor Green
     }
-    catch { Write-Log "Browser sandbox fix failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Browser sandbox fix failed: $($_.Exception.Message)" -Zh "修复浏览器打印沙盒失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Detect-GPOIntervention {
-    Write-Log "Scanning for Group Policy intervention on printer registry..." -Type "INFO"
+    Write-Log (Get-AppText "Scanning for Group Policy intervention on printer registry..." -Zh "正在检查组策略是否覆盖打印机注册表设置…") -Type "INFO"
     Write-Host "`n  ======================================================================"
-    Write-Host "               GROUP POLICY (GPO) INTERVENTION DETECTION"
+    Write-Host (Get-AppText "               GROUP POLICY (GPO) INTERVENTION DETECTION" -Zh "               检测组策略（GPO）干预")
     Write-Host "  ======================================================================"
     try {
         $isPartOfDomain = $false
@@ -3711,11 +3692,10 @@ function Detect-GPOIntervention {
             }
         }
 
-        $isEN = ($script:lang -eq "EN")
         if ($isPartOfDomain) {
-            Write-Host $(if ($isEN) { "  [+] Domain status: DOMAIN JOINED" } else { "  [+] Status Domain: TERHUBUNG KE DOMAIN (Domain Joined)" }) -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] Domain status: DOMAIN JOINED" "  [+] Status Domain: TERHUBUNG KE DOMAIN (Domain Joined)" "  [+] 域状态：已加入域") -ForegroundColor Green
         } else {
-            Write-Host $(if ($isEN) { "  [+] Domain status: WORKGROUP (Not Domain Joined)" } else { "  [+] Status Domain: WORKGROUP (Tidak Terhubung Domain)" }) -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] Domain status: WORKGROUP (Not Domain Joined)" "  [+] Status Domain: WORKGROUP (Tidak Terhubung Domain)" "  [+] 域状态：工作组（未加入域）") -ForegroundColor Green
         }
 
         $policyPaths = @(
@@ -3759,20 +3739,20 @@ function Detect-GPOIntervention {
                 $props = Get-ItemProperty $entry.Path -ErrorAction SilentlyContinue
                 $propNames = $props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }
                 if ($propNames.Count -gt 0) {
-                    Write-Host "`n  [*] Path: $($entry.Label)" -ForegroundColor Cyan
+                    Write-Host (Get-AppText "`n  [*] Path: $($entry.Label)" -Zh "`n  [*] 路径：$($entry.Label)") -ForegroundColor Cyan
                     foreach ($prop in $propNames) {
                         $pName = $prop.Name
                         $pValue = $prop.Value
                         if ($recommendations.ContainsKey($pName)) {
                             $recVal = $recommendations[$pName]
                             if ($pValue.ToString() -eq $recVal.ToString()) {
-                                Write-Host "      [Active Fix] $pName = $pValue" -ForegroundColor Green
+                                Write-Host (Get-AppText "      [Active Fix] $pName = $pValue" -Zh "      [修复已生效] $pName = $pValue") -ForegroundColor Green
                             } else {
                                 $restrictionDetected = $true
-                                Write-Host "      [!] Policy Override (Restricted): $pName = $pValue (Should be: $recVal)" -ForegroundColor Red
+                                Write-Host (Get-AppText "      [!] Policy Override (Restricted): $pName = $pValue (Should be: $recVal)" -Zh "      [!] 策略覆盖（受限）：$pName = $pValue（预期：$recVal）") -ForegroundColor Red
                             }
                         } else {
-                            Write-Host "      [*] User Override: $pName = $pValue" -ForegroundColor Yellow
+                            Write-Host (Get-AppText "      [*] User Override: $pName = $pValue" -Zh "      [*] 用户覆盖：$pName = $pValue") -ForegroundColor Yellow
                         }
                     }
                 }
@@ -3780,41 +3760,41 @@ function Detect-GPOIntervention {
         }
 
         if ($isPartOfDomain) {
-            Write-Host "`n  [*] Running gpresult for printer-related GPOs..." -ForegroundColor Cyan
-            $gpresult = & gpresult /R /Scope Computer 2>&1 | Select-String -Pattern "Printer|Print|Point"
+            Write-Host (Get-AppText "`n  [*] Running gpresult for printer-related GPOs..." -Zh "`n  [*] 正在用 gpresult 检查打印机相关组策略…") -ForegroundColor Cyan
+            $gpresult = & gpresult /R /Scope Computer 2>&1 | Select-String -Pattern 'Printer|Print|Point|打印'
             if ($gpresult) {
-                Write-Host "  [!] GPO references found in Computer Policy:" -ForegroundColor Yellow
+                Write-Host (Get-AppText "  [!] GPO references found in Computer Policy:" -Zh "  [!] 在计算机策略中发现相关组策略：") -ForegroundColor Yellow
                 $gpresult | ForEach-Object { Write-Host "      $_" -ForegroundColor Cyan }
             } else {
-                Write-Host "  [+] No active printer-related GPOs detected via gpresult." -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] No active printer-related GPOs detected via gpresult." -Zh "  [+] gpresult 未发现生效的打印机相关组策略。") -ForegroundColor Green
             }
 
             if ($restrictionDetected) {
-                Write-Host $(if ($isEN) { "`n  [!] WARNING: GPO-managed keys will be OVERWRITTEN by Domain Controller." } else { "`n  [!] PERINGATAN: Kunci registri kelolaan GPO akan DITIMPA oleh Domain Controller." }) -ForegroundColor Red
-                Write-Host $(if ($isEN) { "  [!] Local changes to these keys will revert after gpupdate." } else { "  [!] Perubahan lokal pada kunci ini akan kembali seperti semula setelah gpupdate." }) -ForegroundColor Red
-                Write-Log "GPO intervention detected on printer registry." -Type "WARNING"
+                Write-Host (Get-AppText "`n  [!] WARNING: GPO-managed keys will be OVERWRITTEN by Domain Controller." "`n  [!] PERINGATAN: Kunci registri kelolaan GPO akan DITIMPA oleh Domain Controller." "`n  [!] 警告：由域组策略管理的注册表项会被域控制器覆盖。") -ForegroundColor Red
+                Write-Host (Get-AppText "  [!] Local changes to these keys will revert after gpupdate." "  [!] Perubahan lokal pada kunci ini akan kembali seperti semula setelah gpupdate." "  [!] 运行 gpupdate 后，这些项的本地修改会被还原。") -ForegroundColor Red
+                Write-Log (Get-AppText "GPO intervention detected on printer registry." -Zh "检测到组策略覆盖打印机注册表设置。") -Type "WARNING"
             } else {
-                Write-Log $(if ($isEN) { "GPO policies are aligned with printer sharing fixes or inactive." } else { "Kebijakan GPO telah selaras dengan konfigurasi printer sharing atau tidak aktif." }) -Type "SUCCESS"
+                Write-Log (Get-AppText "GPO policies are aligned with printer sharing fixes or inactive." "Kebijakan GPO telah selaras dengan konfigurasi printer sharing atau tidak aktif." "组策略与打印共享修复设置一致，或尚未生效。") -Type "SUCCESS"
             }
         } else {
-            Write-Host $(if ($isEN) { "`n  [+] Local Workgroup environment (no active Domain Controller detected)." } else { "`n  [+] Lingkungan Workgroup Lokal (tidak ada Domain Controller aktif)." }) -ForegroundColor Green
+            Write-Host (Get-AppText "`n  [+] Local Workgroup environment (no active Domain Controller detected)." "`n  [+] Lingkungan Workgroup Lokal (tidak ada Domain Controller aktif)." "`n  [+] 当前为本地工作组环境，未检测到活动的域控制器。") -ForegroundColor Green
             if ($restrictionDetected) {
-                Write-Host $(if ($isEN) { "  [!] Some local policy overrides are restricting sharing. These can be adjusted locally." } else { "  [!] Beberapa penimpaan kebijakan lokal membatasi sharing. Pengaturan ini dapat disesuaikan lokal." }) -ForegroundColor Yellow
-                Write-Log "Local policy restrictions detected." -Type "WARNING"
+                Write-Host (Get-AppText "  [!] Some local policy overrides are restricting sharing. These can be adjusted locally." "  [!] Beberapa penimpaan kebijakan lokal membatasi sharing. Pengaturan ini dapat disesuaikan lokal." "  [!] 部分本地策略覆盖限制了共享，可以在本机调整。") -ForegroundColor Yellow
+                Write-Log (Get-AppText "Local policy restrictions detected." -Zh "检测到本地策略限制。") -Type "WARNING"
             } else {
-                Write-Log $(if ($isEN) { "No local policy conflicts detected." } else { "Tidak ada konflik kebijakan lokal yang terdeteksi." }) -Type "SUCCESS"
+                Write-Log (Get-AppText "No local policy conflicts detected." "Tidak ada konflik kebijakan lokal yang terdeteksi." "未发现本地策略冲突。") -Type "SUCCESS"
             }
         }
     }
-    catch { Write-Log "GPO detection failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "GPO detection failed: $($_.Exception.Message)" -Zh "检测组策略失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Parse-PrintEventLog {
     param([switch]$NoBanner)
-    Write-Log "Parsing top 5 PrintService Error/Warning events..." -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Parsing top 5 PrintService Error/Warning events..." -Zh "正在分析最近 5 条 PrintService 错误或警告事件…") -Type "INFO" -NoConsole
     if (-not $NoBanner) {
         Write-Host "`n  ======================================================================"
-        Write-Host "                 PRINTSERVICE EVENT LOG PARSER (TOP 5)"
+        Write-Host (Get-AppText "                 PRINTSERVICE EVENT LOG PARSER (TOP 5)" -Zh "                 打印服务事件日志（最近 5 条错误或警告）")
         Write-Host "  ======================================================================"
     }
     try {
@@ -3824,27 +3804,27 @@ function Parse-PrintEventLog {
         } -MaxEvents 5 -ErrorAction SilentlyContinue
         if ($events) {
             $resolutionMap = @{
-                '808' = "Driver install failure. Execute [43] Orphaned Driver Sweeper."
-                '842' = "Queue corruption. Execute [37] Force Purge Print Queue."
-                '354' = "Spooler failed to start. Execute [38] Spooler Dependency Reset."
-                '824' = "Printer offline. Execute [26] WSD to TCP/IP Converter."
+                '808' = (Get-AppText "Driver install failure. Execute [43] Orphaned Driver Sweeper." -Zh "驱动程序安装失败。请使用 [43] 清理孤立驱动程序。")
+                '842' = (Get-AppText "Queue corruption. Execute [37] Force Purge Print Queue." -Zh "队列损坏。请使用 [37] 强制清除打印队列。")
+                '354' = (Get-AppText "Spooler failed to start. Execute [38] Spooler Dependency Reset." -Zh "打印后台处理服务无法启动。请使用 [38] 重置服务依赖。")
+                '824' = (Get-AppText "Printer offline. Execute [26] WSD to TCP/IP Converter." -Zh "打印机脱机。请使用 [26] 将 WSD 端口转换为 TCP/IP。")
             }
             foreach ($evt in $events) {
-                $levelStr = if ($evt.Level -eq 2) { "ERROR" } else { "WARNING" }
+                $levelStr = if ($evt.Level -eq 2) { Get-AppText 'ERROR' -Zh '错误' } else { Get-AppText 'WARNING' -Zh '警告' }
                 $color = if ($evt.Level -eq 2) { "Red" } else { "Yellow" }
-                Write-Host "`n  [$levelStr] Event $($evt.Id) - $($evt.TimeCreated)" -ForegroundColor $color
-                Write-Host "  Message: $($evt.Message)" -ForegroundColor White
+                Write-Host (Get-AppText "`n  [$levelStr] Event $($evt.Id) - $($evt.TimeCreated)" -Zh "`n  [$levelStr] 事件 $($evt.Id) - $($evt.TimeCreated)") -ForegroundColor $color
+                Write-Host (Get-AppText "  Message: $($evt.Message)" -Zh "  消息：$($evt.Message)") -ForegroundColor White
 
                 $suggestion = ""
                 if ($evt.Id -eq 372) {
-                    if ($evt.Message -match "Access is denied" -or $evt.Message -match "error code.*: 5\b") {
-                        $suggestion = "Permission blocked. Execute [12] Disable Password Sharing or [60] Inject Credentials."
+                    if ($evt.Message -match 'Access is denied|拒绝访问' -or $evt.Message -match '(?:error code|错误代码).*[:：]\s*5\b') {
+                        $suggestion = (Get-AppText "Permission blocked. Execute [12] Disable Password Sharing or [60] Inject Credentials." -Zh "访问被拒绝。请使用 [12] 关闭密码保护的共享，或用 [60] 添加凭据。")
                     }
-                    elseif ($evt.Message -match "The network path was not found" -or $evt.Message -match "error code.*: 53\b") {
-                        $suggestion = "Host unreachable. Verify Host IP/Power, then Execute [14] Open Firewall."
+                    elseif ($evt.Message -match 'The network path was not found|找不到网络路径' -or $evt.Message -match '(?:error code|错误代码).*[:：]\s*53\b') {
+                        $suggestion = (Get-AppText "Host unreachable. Verify Host IP/Power, then Execute [14] Open Firewall." -Zh "无法连接主机。请检查主机 IP 和电源，然后用 [14] 配置防火墙。")
                     }
                     else {
-                        $suggestion = "Spooler/Driver crash. Execute [06] or [37] Force Purge Print Queue."
+                        $suggestion = (Get-AppText "Spooler/Driver crash. Execute [06] or [37] Force Purge Print Queue." -Zh "打印后台处理服务或驱动程序崩溃。请使用 [06] 重置打印后台处理服务，或用 [37] 清除打印队列。")
                     }
                 }
                 elseif ($resolutionMap.ContainsKey($evt.Id.ToString())) {
@@ -3852,54 +3832,44 @@ function Parse-PrintEventLog {
                 }
 
                 if ($suggestion) {
-                    Write-Host "  SUGGESTION: $suggestion" -ForegroundColor Green
+                    Write-Host (Get-AppText "  SUGGESTION: $suggestion" -Zh "  修复建议：$suggestion") -ForegroundColor Green
                 }
             }
         }
         else {
-            Write-Host "  [+] No Error/Warning events found. PrintService is healthy." -ForegroundColor Green
+            Write-Host (Get-AppText "  [+] No Error/Warning events found. PrintService is healthy." -Zh "  [+] 未发现错误或警告事件，PrintService 状态正常。") -ForegroundColor Green
         }
-        Write-Log "PrintService event log parsed." -Type "SUCCESS" -NoConsole
+        Write-Log (Get-AppText "PrintService event log parsed." -Zh "已分析打印服务事件日志。") -Type "SUCCESS" -NoConsole
     }
-    catch { Write-Log "Event log parse failed: $($_.Exception.Message)" -Type "ERROR" }
+    catch { Write-Log (Get-AppText "Event log parse failed: $($_.Exception.Message)" -Zh "分析打印服务事件日志失败：$($_.Exception.Message)") -Type "ERROR" }
 }
 
 function Map-LocalPortUNC {
-    $isEN = ($script:lang -eq "EN")
     Write-Host "`n  ======================================================================"
-    Write-Host $(if ($isEN) { "               MAP LOCAL PORT TO UNC PATH (BYPASS 0x00000709)" } else { "               PETAKAN PORT LOKAL KE JALUR SHARE UNC (BYPASS 0x00000709)" })
+    Write-Host (Get-AppText "               MAP LOCAL PORT TO UNC PATH (BYPASS 0x00000709)" "               PETAKAN PORT LOKAL KE JALUR SHARE UNC (BYPASS 0x00000709)" "               将本地端口映射到 UNC 路径（处理错误 0x00000709）")
     Write-Host "  ======================================================================"
-    Write-Host $(if ($isEN) { "  [!] Use this if standard sharing STILL fails with 'Check printer name' error." } else { "  [!] Gunakan solusi ini jika berbagi printer standar tetap gagal (Error 0x00000709)." }) -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [!] Use this if standard sharing STILL fails with 'Check printer name' error." "  [!] Gunakan solusi ini jika berbagi printer standar tetap gagal (Error 0x00000709)." "  [!] 如果常规共享仍提示「检查打印机名称」（0x00000709），可使用此方法。") -ForegroundColor Yellow
     Write-Host ""
-    if ($isEN) {
-        Write-Host "  SELECT MAPPING METHOD:" -ForegroundColor Cyan
-        Write-Host "  [1] Auto-Scan Host & Pick Printer from List (Zero Typing - Recommended)" -ForegroundColor Green
-        Write-Host "  [2] Enter Host IP/Hostname & Share Name Manually" -ForegroundColor White
-        Write-Host "  [B] Back to Menu" -ForegroundColor Cyan
-        Write-Host ""
-        $choice = Read-Host "  Select option [1-2, B]"
-    } else {
-        Write-Host "  PILIH METODE PEMETAAN:" -ForegroundColor Cyan
-        Write-Host "  [1] Pindai Komputer & Pilih Printer dari Daftar (Otomatis Tanpa Ketik - Rekomendasi)" -ForegroundColor Green
-        Write-Host "  [2] Masukkan Alamat IP & Nama Share Manual" -ForegroundColor White
-        Write-Host "  [B] Kembali ke Menu" -ForegroundColor Cyan
-        Write-Host ""
-        $choice = Read-Host "  Pilih opsi [1-2, B]"
-    }
+    Write-Host (Get-AppText "  SELECT MAPPING METHOD:" "  PILIH METODE PEMETAAN:" "  请选择映射方式：") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [1] Auto-Scan Host & Pick Printer from List (Zero Typing - Recommended)" "  [1] Pindai Komputer & Pilih Printer dari Daftar (Otomatis Tanpa Ketik - Rekomendasi)" "  [1] 自动扫描主机并从列表中选择打印机（推荐）") -ForegroundColor Green
+    Write-Host (Get-AppText "  [2] Enter Host IP/Hostname & Share Name Manually" "  [2] Masukkan Alamat IP & Nama Share Manual" "  [2] 手动输入主机地址和打印机共享名") -ForegroundColor White
+    Write-Host (Get-AppText "  [B] Back to Menu" "  [B] Kembali ke Menu" "  [B] 返回菜单") -ForegroundColor Cyan
+    Write-Host ""
+    $choice = Read-Host (Get-AppText "  Select option [1-2, B]" "  Pilih opsi [1-2, B]" "  请选择操作 [1-2, B]")
 
     if ($null -eq $choice) { return }
     $choice = $choice.Trim()
     if ($choice -match '^(b|0|back|kembali)$') { return }
 
     if ($choice -eq '1') {
-        $selectedUNC = Select-RemotePrinterInteractive -ActionName $(if ($isEN) { "Port Mapping" } else { "Pemetaan Port" }) -ReturnUNCImmediately $true
+        $selectedUNC = Select-RemotePrinterInteractive -ActionName (Get-AppText "Port Mapping" "Pemetaan Port" "端口映射") -ReturnUNCImmediately $true
         if ($selectedUNC) {
             Invoke-PortMappingDirect -UNCPath $selectedUNC
         }
     } else {
-        $ip = Read-Host $(if ($isEN) { "  [?] Target Host IP/Hostname (e.g., 192.168.1.10)" } else { "  [?] Alamat IP/Hostname Target (contoh: 192.168.1.10)" })
+        $ip = Read-Host (Get-AppText "  [?] Target Host IP/Hostname (e.g., 192.168.1.10)" "  [?] Alamat IP/Hostname Target (contoh: 192.168.1.10)" "  [?] 目标主机的 IP 地址或主机名（例如 192.168.1.10）")
         if (-not $ip) { return }
-        $share = Read-Host $(if ($isEN) { "  [?] Exact Printer Share Name (e.g., EPSON_L120)" } else { "  [?] Nama Share Printer yang Tepat (contoh: EPSON_L120)" })
+        $share = Read-Host (Get-AppText "  [?] Exact Printer Share Name (e.g., EPSON_L120)" "  [?] Nama Share Printer yang Tepat (contoh: EPSON_L120)" "  [?] 准确的打印机共享名（例如 EPSON_L120）")
         if (-not $share) { return }
 
         $cleanIP = $ip.Trim().TrimStart('\')
@@ -3911,49 +3881,49 @@ function Map-LocalPortUNC {
 
 function Remove-LocalPortUNC {
     Write-Host "`n  ======================================================================"
-    Write-Host "               REMOVE INJECTED LOCAL PORT (UNC)"
+    Write-Host (Get-AppText "               REMOVE INJECTED LOCAL PORT (UNC)" -Zh "               移除已创建的本地 UNC 端口")
     Write-Host "  ======================================================================"
 
-    Write-Host "  [*] Identifying active printer ports..." -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Identifying active printer ports..." -Zh "  [*] 正在查找打印机端口…") -ForegroundColor Cyan
     try {
         $ports = Get-PrinterPort | Select-Object -ExpandProperty Name | Sort-Object
         if ($ports) {
-            Write-Host "  [>] Detected Ports:" -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [>] Detected Ports:" -Zh "  [>] 已检测到的端口：") -ForegroundColor Yellow
             foreach ($p in $ports) {
                 if ($p -like "\\*") {
-                    Write-Host "      -> $p (UNC Mapping)" -ForegroundColor Green
+                    Write-Host (Get-AppText "      -> $p (UNC Mapping)" -Zh "      → $p（UNC 映射）") -ForegroundColor Green
                 } else {
                     Write-Host "      -> $p" -ForegroundColor Gray
                 }
             }
         }
-    } catch { Write-Host "  [!] Could not retrieve port list via API." -ForegroundColor Yellow }
+    } catch { Write-Host (Get-AppText "  [!] Could not retrieve port list via API." -Zh "  [!] 无法通过 API 获取端口列表。") -ForegroundColor Yellow }
 
-    Write-Host "`n  [!] Use this to delete a port previously created by Option [86]."
-    $portName = Read-Host "  [?] Input exact Port Name to remove (e.g., \\192.168.1.10\Printer)"
+    Write-Host (Get-AppText "`n  [!] Use this to delete a port previously created by Option [86]." -Zh "`n  [!] 用此功能删除先前通过选项 [86] 创建的端口。")
+    $portName = Read-Host (Get-AppText "  [?] Input exact Port Name to remove (e.g., \\192.168.1.10\Printer)" -Zh "  [?] 请准确输入要移除的端口名（例如 \\192.168.1.10\Printer）")
     if (-not $portName) { return }
 
     try {
-        Write-Host "  [*] Attempting standard port removal..." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Attempting standard port removal..." -Zh "  [*] 正在尝试使用常规方式移除端口…") -ForegroundColor Cyan
         Remove-PrinterPort -Name $portName -ErrorAction Stop
-        Write-Log "Port $portName removed via API." -Type "SUCCESS" -NoConsole
-        Write-Host "  [+] Port $portName successfully removed." -ForegroundColor Green
+        Write-Log (Get-AppText "Port $portName removed via API." -Zh "已通过 API 移除端口 $portName。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Port $portName successfully removed." -Zh "  [+] 已移除端口 $portName。") -ForegroundColor Green
     }
     catch {
-        Write-Host "  [*] Standard method failed. Deploying Registry Purge..." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [*] Standard method failed. Deploying Registry Purge..." -Zh "  [*] 常规移除失败，正在尝试通过注册表删除…") -ForegroundColor Yellow
         try {
             $portRegPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports"
             Remove-ItemProperty -Path $portRegPath -Name $portName -ErrorAction Stop
 
-            Write-Host "  [*] Port deleted from registry. Restarting Print Spooler..." -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Port deleted from registry. Restarting Print Spooler..." -Zh "  [*] 已从注册表删除端口，正在重启打印后台处理服务…") -ForegroundColor Cyan
             Restart-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
 
-            Write-Log "Port $portName removed via Registry Bypass." -Type "SUCCESS" -NoConsole
-            Write-Host "  [+] BYPASS SUCCESS! Port $portName has been permanently deleted." -ForegroundColor Green
+            Write-Log (Get-AppText "Port $portName removed via Registry Bypass." -Zh "已通过注册表移除端口 $portName。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] BYPASS SUCCESS! Port $portName has been permanently deleted." -Zh "  [+] 已删除端口 $portName。") -ForegroundColor Green
         }
         catch {
-            Write-Log "Failed to remove UNC Port: $($_.Exception.Message)" -Type "ERROR"
-            Write-Host "  [-] Failed to remove port. Ensure you typed the name EXACTLY as it appears in the port list." -ForegroundColor Red
+            Write-Log (Get-AppText "Failed to remove UNC Port: $($_.Exception.Message)" -Zh "移除 UNC 端口失败：$($_.Exception.Message)") -Type "ERROR"
+            Write-Host (Get-AppText "  [-] Failed to remove port. Ensure you typed the name EXACTLY as it appears in the port list." -Zh "  [-] 无法移除端口，请核对输入与端口列表上的名称是否完全一致。") -ForegroundColor Red
         }
     }
 }
@@ -3961,119 +3931,117 @@ function Remove-LocalPortUNC {
 
 function Fix-HostServerRole {
     Clear-Screen
-    $isEN = ($script:lang -eq "EN")
-    $title = if ($isEN) { "OPTIMIZING HOST / PRINT SERVER PC (USB-CONNECTED)" } else { "OPTIMASI KOMPUTER HOST / SERVER PRINTER (TERHUBUNG USB)" }
+    $title = (Get-AppText "OPTIMIZING HOST / PRINT SERVER PC (USB-CONNECTED)" "OPTIMASI KOMPUTER HOST / SERVER PRINTER (TERHUBUNG USB)" "优化打印机主机 / 打印服务器（通过 USB 连接）")
     Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
-    Write-Log "Running Host/Print Server Optimization (LANG=$script:lang)" -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Running Host/Print Server Optimization (LANG=$script:lang)" -Zh "正在优化打印机主机 / 打印服务器（LANG=$script:lang）") -Type "INFO" -NoConsole
 
-    Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [1/10] Securing Registry Backup..." "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." "  [*] [1/10] 正在备份注册表…") -ForegroundColor Cyan
     Backup-Registry
 
-    Write-Host $(if ($isEN) { "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." } else { "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." "  [*] [2/10] 正在处理 RPC 身份验证隐私错误 0x11b，并启用远程 RPC 终结点…") -ForegroundColor Cyan
     Fix-RpcAuthn0x0000011b
     Fix-RemoteSpoolerRpcEndpoint
     Fix-NamedPipes
 
-    Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Multi-Layer RPC & Named Pipes (0x00000709 / 0x00000006)..." } else { "  [*] [3/10] Menyelaraskan Jalur RPC & Named Pipes (0x00000709 / 0x00000006)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [3/10] Aligning Multi-Layer RPC & Named Pipes (0x00000709 / 0x00000006)..." "  [*] [3/10] Menyelaraskan Jalur RPC & Named Pipes (0x00000709 / 0x00000006)..." "  [*] [3/10] 正在协调多层 RPC 与命名管道设置（0x00000709 / 0x00000006）…") -ForegroundColor Cyan
     Fix-Deep0x00000709
     Fix-NullSessionPipes
     Fix-UACTokenFilter
 
-    Write-Host $(if ($isEN) { "  [*] [4/10] Auditing & Optimizing Shared Dot-Matrix / USB Printers (winprint / RAW)..." } else { "  [*] [4/10] Optimasi Printer Sharing Dot-Matrix / USB (winprint / RAW)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [4/10] Auditing & Optimizing Shared Dot-Matrix / USB Printers (winprint / RAW)..." "  [*] [4/10] Optimasi Printer Sharing Dot-Matrix / USB (winprint / RAW)..." "  [*] [4/10] 正在检查并优化共享针式 / USB 打印机（winprint / RAW）…") -ForegroundColor Cyan
     Optimize-HostPrinters
 
-    Write-Host $(if ($isEN) { "  [*] [5/10] Enforcing Network Connection Profile to Private..." } else { "  [*] [5/10] Mengubah Profil Jaringan ke Mode Private..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [5/10] Enforcing Network Connection Profile to Private..." "  [*] [5/10] Mengubah Profil Jaringan ke Mode Private..." "  [*] [5/10] 正在将网络连接设为专用网络…") -ForegroundColor Cyan
     Set-NetworkPrivate
     Disable-FastStartup
 
-    Write-Host $(if ($isEN) { "  [*] [6/10] Opening Passwordless Sharing & Guest Access Permissions..." } else { "  [*] [6/10] Membuka Akses Berbagi Tanpa Sandi & Izin Guest..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [6/10] Opening Passwordless Sharing & Guest Access Permissions..." "  [*] [6/10] Membuka Akses Berbagi Tanpa Sandi & Izin Guest..." "  [*] [6/10] 正在允许无密码共享及来宾访问…") -ForegroundColor Cyan
     Disable-PasswordSharing
     Enable-SMBGuest
 
-    Write-Host $(if ($isEN) { "  [*] [7/10] Opening Windows Firewall for File & Printer Sharing and WSD Discovery..." } else { "  [*] [7/10] Membuka Akses Firewall untuk Printer & Penemuan WSD..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [7/10] Opening Windows Firewall for File & Printer Sharing and WSD Discovery..." "  [*] [7/10] Membuka Akses Firewall untuk Printer & Penemuan WSD..." "  [*] [7/10] 正在设置 Windows 防火墙以允许文件和打印机共享及 WSD 发现…") -ForegroundColor Cyan
     Open-Firewall
     Fix-WSDFirewall
 
-    Write-Host $(if ($isEN) { "  [*] [8/10] Disabling SMB Server Security Signing Enforcement..." } else { "  [*] [8/10] Mematikan Wajib SMB Server Signing..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [8/10] Disabling SMB Server Security Signing Enforcement..." "  [*] [8/10] Mematikan Wajib SMB Server Signing..." "  [*] [8/10] 正在关闭 SMB 服务端的强制签名…") -ForegroundColor Cyan
     Fix-SMBSigning
 
-    Write-Host $(if ($isEN) { "  [*] [9/10] Sanitizing Printer Share Names (Removing illegal characters & spaces)..." } else { "  [*] [9/10] Merapikan Nama Share Printer dari Spasi & Karakter Ilegal..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [9/10] Sanitizing Printer Share Names (Removing illegal characters & spaces)..." "  [*] [9/10] Merapikan Nama Share Printer dari Spasi & Karakter Ilegal..." "  [*] [9/10] 正在规范打印机共享名，移除非法字符和空格…") -ForegroundColor Cyan
     Sanitize-PrinterShareName -NoBanner
 
-    Write-Host $(if ($isEN) { "  [*] [10/10] Configuring Native Spooler Crash Recovery (2s SCM) & Restarting Spooler..." } else { "  [*] [10/10] Memasang Pemulihan Otomatis Crash Spooler (2s SCM) & Restart Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [10/10] Configuring Native Spooler Crash Recovery (2s SCM) & Restarting Spooler..." "  [*] [10/10] Memasang Pemulihan Otomatis Crash Spooler (2s SCM) & Restart Spooler..." "  [*] [10/10] 正在配置故障自动恢复（Windows 服务控制管理器延迟 2 秒），并重启打印后台处理服务…") -ForegroundColor Cyan
     Set-SpoolerRecovery
     Reset-Spooler
 
-    Write-Log "Host Server Optimization concluded." -Type "SUCCESS" -NoConsole
+    Write-Log (Get-AppText "Host Server Optimization concluded." -Zh "打印机主机优化已完成。") -Type "SUCCESS" -NoConsole
     Write-Host ""
-    Write-Host $(if ($isEN) { "  [+] Host / Print Server optimization completed successfully!" } else { "  [+] Optimasi Komputer Host / Server Printer berhasil diterapkan!" }) -ForegroundColor Green
-    Write-Host $(if ($isEN) { "  [i] Other PCs on the network can now connect to printers shared by this computer." } else { "  [i] Komputer lain di jaringan kini dapat mendeteksi dan tersambung ke printer PC ini." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [+] Host / Print Server optimization completed successfully!" "  [+] Optimasi Komputer Host / Server Printer berhasil diterapkan!" "  [+] 打印机主机 / 打印服务器优化已完成。") -ForegroundColor Green
+    Write-Host (Get-AppText "  [i] Other PCs on the network can now connect to printers shared by this computer." "  [i] Komputer lain di jaringan kini dapat mendeteksi dan tersambung ke printer PC ini." "  [i] 网络上的其他计算机现在可以连接本机共享的打印机。") -ForegroundColor Cyan
 }
 
 function Fix-ClientWorkstationRole {
     Clear-Screen
-    $isEN = ($script:lang -eq "EN")
-    $title = if ($isEN) { "OPTIMIZING CLIENT PC (CONNECTING TO SHARED PRINTER)" } else { "OPTIMASI KOMPUTER KLIEN (MENYAMBUNG KE PRINTER SHARING)" }
+    $title = (Get-AppText "OPTIMIZING CLIENT PC (CONNECTING TO SHARED PRINTER)" "OPTIMASI KOMPUTER KLIEN (MENYAMBUNG KE PRINTER SHARING)" "优化客户端电脑（连接共享打印机）")
     Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
-    Write-Log "Running Client Workstation Optimization (LANG=$script:lang)" -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Running Client Workstation Optimization (LANG=$script:lang)" -Zh "正在优化客户端电脑（LANG=$script:lang）") -Type "INFO" -NoConsole
 
-    Write-Host $(if ($isEN) { "  [*] [1/10] Securing Registry Backup..." } else { "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [1/10] Securing Registry Backup..." "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." "  [*] [1/10] 正在备份注册表…") -ForegroundColor Cyan
     Backup-Registry
 
-    Write-Host $(if ($isEN) { "  [*] [2/10] Activating RPC Named Pipes, TCP Protocols & Remote Spooler Endpoint..." } else { "  [*] [2/10] Mengaktifkan Jalur Protokol RPC Named Pipes, TCP & Remote Endpoint..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [2/10] Activating RPC Named Pipes, TCP Protocols & Remote Spooler Endpoint..." "  [*] [2/10] Mengaktifkan Jalur Protokol RPC Named Pipes, TCP & Remote Endpoint..." "  [*] [2/10] 正在启用 RPC 命名管道、TCP 协议及远程打印后台处理终结点…") -ForegroundColor Cyan
     Fix-RpcAuthn0x0000011b
     Fix-NamedPipes
     Fix-RemoteSpoolerRpcEndpoint
 
-    Write-Host $(if ($isEN) { "  [*] [3/10] Aligning Point & Print Driver Elevation Bypass (InForest=0, Trusted=0)..." } else { "  [*] [3/10] Menyelaraskan Kebijakan Point and Print (InForest=0, Trusted=0)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [3/10] Aligning Point & Print Driver Elevation Bypass (InForest=0, Trusted=0)..." "  [*] [3/10] Menyelaraskan Kebijakan Point and Print (InForest=0, Trusted=0)..." "  [*] [3/10] 正在调整「指向和打印」驱动程序提权策略（InForest=0、Trusted=0）…") -ForegroundColor Cyan
     Fix-AdvancedPointAndPrint
 
-    Write-Host $(if ($isEN) { "  [*] [4/10] Executing Deep 10-Layer Error 0x00000006 & V3 Driver Remediations..." } else { "  [*] [4/10] Menjalankan Remediasi 10-Lapisan Error 0x00000006 & Driver V3..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [4/10] Executing Deep 10-Layer Error 0x00000006 & V3 Driver Remediations..." "  [*] [4/10] Menjalankan Remediasi 10-Lapisan Error 0x00000006 & Driver V3..." "  [*] [4/10] 正在应用错误 0x00000006 和 V3 驱动程序的十步修复…") -ForegroundColor Cyan
     Repair-Deep0x00000006AndV3Driver
 
-    Write-Host $(if ($isEN) { "  [*] [5/10] Disabling SMB Client Signing & Allowing Insecure Guest Auth..." } else { "  [*] [5/10] Mematikan SMB Signing & Mengizinkan Akses Guest..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [5/10] Disabling SMB Client Signing & Allowing Insecure Guest Auth..." "  [*] [5/10] Mematikan SMB Signing & Mengizinkan Akses Guest..." "  [*] [5/10] 正在关闭 SMB 客户端签名要求并允许不安全的来宾身份验证…") -ForegroundColor Cyan
     Fix-SMBSigning
     Enable-SMBGuest
 
-    Write-Host $(if ($isEN) { "  [*] [6/10] Optimizing SMB KeepConn (0x40), Driver Copy (0x02) & RPC Bitness (0x7e)..." } else { "  [*] [6/10] Optimasi SMB KeepConn (0x40), Salin Driver (0x02) & Bitness RPC (0x7e)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [6/10] Optimizing SMB KeepConn (0x40), Driver Copy (0x02) & RPC Bitness (0x7e)..." "  [*] [6/10] Optimasi SMB KeepConn (0x40), Salin Driver (0x02) & Bitness RPC (0x7e)..." "  [*] [6/10] 正在优化 SMB KeepConn（0x40）、驱动复制（0x02）及 RPC 位数设置（0x7e）…") -ForegroundColor Cyan
     Fix-Network0x00000040
     Fix-DriverCopy0x00000002
     Fix-RpcBitness0x0000007e
 
-    Write-Host $(if ($isEN) { "  [*] [7/10] Fixing HKCU Printer Registry Key Permissions..." } else { "  [*] [7/10] Memperbaiki Izin Kunci Registri Printer HKCU..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [7/10] Fixing HKCU Printer Registry Key Permissions..." "  [*] [7/10] Memperbaiki Izin Kunci Registri Printer HKCU..." "  [*] [7/10] 正在修复 HKCU 打印机注册表项权限…") -ForegroundColor Cyan
     Fix-HKCU-PrinterKeyPerms
 
-    Write-Host $(if ($isEN) { "  [*] [8/10] Enabling Network Discovery Services (mDNS, LLMNR, SSDP)..." } else { "  [*] [8/10] Mengaktifkan Layanan Penemuan Perangkat Jaringan (mDNS, WSD)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [8/10] Enabling Network Discovery Services (mDNS, LLMNR, SSDP)..." "  [*] [8/10] Mengaktifkan Layanan Penemuan Perangkat Jaringan (mDNS, WSD)..." "  [*] [8/10] 正在启用网络发现服务（mDNS、LLMNR、SSDP）…") -ForegroundColor Cyan
     Fix-mDNS
     Fix-NetworkServices
 
-    Write-Host $(if ($isEN) { "  [*] [9/10] Opening Firewall Rules & Flushing DNS Cache..." } else { "  [*] [9/10] Membuka Port Firewall & Menyegarkan Cache DNS..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [9/10] Opening Firewall Rules & Flushing DNS Cache..." "  [*] [9/10] Membuka Port Firewall & Menyegarkan Cache DNS..." "  [*] [9/10] 正在配置防火墙规则并刷新 DNS 缓存…") -ForegroundColor Cyan
     Open-Firewall
     Set-NetworkPrivate
     Disable-FastStartup
     try { $LASTEXITCODE = 0; ipconfig /flushdns > $null 2>&1 } catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [10/10] Flushing Stale SMB Sessions & Verifying Spooler..." } else { "  [*] [10/10] Membersihkan Sesi SMB Usang & Memeriksa Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [10/10] Flushing Stale SMB Sessions & Verifying Spooler..." "  [*] [10/10] Membersihkan Sesi SMB Usang & Memeriksa Spooler..." "  [*] [10/10] 正在清除旧的 SMB 会话，并检查打印后台处理服务…") -ForegroundColor Cyan
     try { & net.exe use * /delete /y > $null 2>&1 } catch {}
     $spState = (Get-Service spooler -EA SilentlyContinue).Status
     if ($spState -ne 'Running') { Start-Service spooler -EA SilentlyContinue }
 
-    Write-Log "Client Workstation Optimization concluded." -Type "SUCCESS" -NoConsole
+    Write-Log (Get-AppText "Client Workstation Optimization concluded." -Zh "客户端电脑优化已完成。") -Type "SUCCESS" -NoConsole
     Write-Host ""
-    Write-Host $(if ($isEN) { "  [+] Client Workstation optimization completed successfully!" } else { "  [+] Optimasi Komputer Klien berhasil diterapkan!" }) -ForegroundColor Green
-    Write-Host $(if ($isEN) { "  [i] Try connecting to the shared printer now (e.g. \\ComputerName\PrinterName)." } else { "  [i] Silakan coba sambungkan kembali printer sharing sekarang (contoh: \\NamaKomputer\NamaPrinter)." }) -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "  [i] If still prompted for password, save credentials via Menu 6 -> 1." } else { "  [i] Jika masih meminta sandi, simpan kredensial via Menu 6 -> 1." }) -ForegroundColor Yellow
-    Write-Host $(if ($isEN) { "  [i] If error 0x709 or 0x00000006 persists, use Local Port UNC Mapping via Menu 7 -> 1." } else { "  [i] Jika masih muncul error 0x709 atau 0x00000006, gunakan Pemetaan Port UNC via Menu 7 -> 1." }) -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [+] Client Workstation optimization completed successfully!" "  [+] Optimasi Komputer Klien berhasil diterapkan!" "  [+] 客户端电脑优化已完成。") -ForegroundColor Green
+    Write-Host (Get-AppText "  [i] Try connecting to the shared printer now (e.g. \\ComputerName\PrinterName)." "  [i] Silakan coba sambungkan kembali printer sharing sekarang (contoh: \\NamaKomputer\NamaPrinter)." "  [i] 现在可以试着连接共享打印机（例如 \\ComputerName\PrinterName）。") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [i] If still prompted for password, save credentials via Menu 6 -> 1." "  [i] Jika masih meminta sandi, simpan kredensial via Menu 6 -> 1." "  [i] 如果仍提示输入密码，可通过菜单 6 → 1 保存凭据。") -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [i] If error 0x709 or 0x00000006 persists, use Local Port UNC Mapping via Menu 7 -> 1." "  [i] Jika masih muncul error 0x709 atau 0x00000006, gunakan Pemetaan Port UNC via Menu 7 -> 1." "  [i] 如果错误 0x709 或 0x00000006 仍然出现，请通过菜单 7 → 1 映射本地 UNC 端口。") -ForegroundColor Yellow
 }
 
 function Set-AppLanguage {
     param([string]$NewLang)
-    if ($NewLang -in @("ID", "EN")) {
-        $script:lang = $NewLang
+    if ($NewLang -in $script:appLanguages) {
+        $script:lang = $NewLang.ToUpperInvariant()
         try {
             if (-not (Microsoft.PowerShell.Management\Test-Path "HKCU:\Software\WindowsPrinterSharingFix")) {
                 Microsoft.PowerShell.Management\New-Item -Path "HKCU:\Software\WindowsPrinterSharingFix" -Force | Out-Null
@@ -4084,11 +4052,9 @@ function Set-AppLanguage {
 }
 
 function Toggle-AppLanguage {
-    if ($script:lang -eq "ID") {
-        Set-AppLanguage -NewLang "EN"
-    } else {
-        Set-AppLanguage -NewLang "ID"
-    }
+    $current = [Array]::IndexOf($script:appLanguages, $script:lang)
+    $next = ($current + 1) % $script:appLanguages.Count
+    Set-AppLanguage -NewLang $script:appLanguages[$next]
 }
 
 function Get-SystemHealthSummary {
@@ -4124,13 +4090,13 @@ function Get-SystemHealthSummary {
 }
 
 function Test-SpoolerRecovery {
-    Write-Log "Auditing Print Spooler Native SCM Auto-Recovery configuration..." -Type "INFO"
+    Write-Log (Get-AppText "Auditing Print Spooler Native SCM Auto-Recovery configuration..." -Zh "正在审计打印后台处理服务的 SCM 自动恢复配置……") -Type "INFO"
     try {
         $q = & sc.exe qfailure spooler 2>&1
         $actions = ($q | Select-String -Pattern 'RESTART')
         if ($actions) {
-            Write-Log "Spooler Native SCM crash recovery active." -Type "SUCCESS" -NoConsole
-            Write-Host $(if ($script:lang -eq "EN") { "  [+] Spooler Native SCM recovery verified (2s instant restart, 0% CPU overhead)." } else { "  [+] Pemulihan otomatis SCM Spooler terverifikasi aktif (restart 2 detik, 0% beban CPU)." }) -ForegroundColor Green
+            Write-Log (Get-AppText "Spooler Native SCM crash recovery active." -Zh "打印后台处理服务的 SCM 故障恢复机制已启用。") -Type "SUCCESS" -NoConsole
+            Write-Host (Get-AppText "  [+] Spooler Native SCM recovery verified (2s instant restart, 0% CPU overhead)." "  [+] Pemulihan otomatis SCM Spooler terverifikasi aktif (restart 2 detik, 0% beban CPU)." "  [+] 已验证打印后台处理服务的 SCM 故障恢复（2 秒后自动重启）。") -ForegroundColor Green
         } else {
             Set-SpoolerRecovery
         }
@@ -4141,7 +4107,7 @@ function Test-SpoolerRecovery {
 }
 
 function Fix-NullSessionPipes {
-    Write-Log "Configuring NullSessionPipes and NullSessionShares for network printing..." -Type "INFO"
+    Write-Log (Get-AppText "Configuring NullSessionPipes and NullSessionShares for network printing..." -Zh "正在配置网络打印所需的 NullSessionPipes 和 NullSessionShares……") -Type "INFO"
     try {
         $srvParam = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"
         if (-not (Test-Path $srvParam)) { New-Item -Path $srvParam -Force | Out-Null }
@@ -4154,30 +4120,30 @@ function Fix-NullSessionPipes {
         }
         Set-SafeReg -Path $srvParam -Name "NullSessionPipes" -Value $newPipes -Type MultiString -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path $srvParam -Name "restrictnullsessaccess" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-        Write-Log "NullSessionPipes (spoolss) and anonymous share access configured." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] NullSessionPipes & anonymous spooler access verified." } else { "  [+] Akses pipa sesi null (spoolss) & guest spooler berhasil dikonfigurasi." }) -ForegroundColor Green
+        Write-Log (Get-AppText "NullSessionPipes (spoolss) and anonymous share access configured." -Zh "已配置 NullSessionPipes（spoolss）和匿名共享访问。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] NullSessionPipes & anonymous spooler access verified." "  [+] Akses pipa sesi null (spoolss) & guest spooler berhasil dikonfigurasi." "  [+] 已配置 NullSessionPipes 和打印后台处理服务的匿名访问。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to configure NullSessionPipes: $($_.Exception.Message)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to configure NullSessionPipes: $($_.Exception.Message)" -Zh "配置 NullSessionPipes 失败：$($_.Exception.Message)") -Type "WARNING"
     }
 }
 
 function Reset-ArpAndRouteTable {
-    Write-Log "Flushing ARP cache and NetBIOS name tables..." -Type "INFO"
+    Write-Log (Get-AppText "Flushing ARP cache and NetBIOS name tables..." -Zh "正在清除 ARP 缓存和 NetBIOS 名称表……") -Type "INFO"
     try {
         $LASTEXITCODE = 0; & arp.exe -d * > $null 2>&1
         $LASTEXITCODE = 0; & nbtstat.exe -R > $null 2>&1
         $LASTEXITCODE = 0; & nbtstat.exe -RR > $null 2>&1
-        Write-Log "ARP cache and NetBIOS name tables flushed." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] ARP table and NetBIOS cache flushed (clearing stale MAC/IP bindings)." } else { "  [+] Tabel ARP & cache NetBIOS dibersihkan (membersihkan asosiasi IP/MAC usang)." }) -ForegroundColor Green
+        Write-Log (Get-AppText "ARP cache and NetBIOS name tables flushed." -Zh "已清除 ARP 缓存和 NetBIOS 名称表。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] ARP table and NetBIOS cache flushed (clearing stale MAC/IP bindings)." "  [+] Tabel ARP & cache NetBIOS dibersihkan (membersihkan asosiasi IP/MAC usang)." "  [+] 已清除 ARP 表和 NetBIOS 缓存。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to flush ARP cache: $($_.Exception.Message)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to flush ARP cache: $($_.Exception.Message)" -Zh "清除 ARP 缓存失败：$($_.Exception.Message)") -Type "WARNING"
     }
 }
 
 function Fix-RemoteSpoolerRpcEndpoint {
-    Write-Log "Enforcing Spooler Remote RPC Endpoint (Accepting Client Connections)..." -Type "INFO"
+    Write-Log (Get-AppText "Enforcing Spooler Remote RPC Endpoint (Accepting Client Connections)..." -Zh "正在启用打印服务的远程 RPC 终结点以接收客户端连接……") -Type "INFO"
     try {
         $polPrint = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"
         if (-not (Test-Path $polPrint)) { New-Item -Path $polPrint -Force | Out-Null }
@@ -4187,59 +4153,59 @@ function Fix-RemoteSpoolerRpcEndpoint {
         Start-Sleep -Seconds 1
         $spState = Get-Service spooler -ErrorAction SilentlyContinue
         if ($spState -and $spState.Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue }
-        Write-Log "RegisterSpoolerRemoteRpcEndPoint policy enforced (Value=1) + Spooler restarted." -Type "SUCCESS" -NoConsole
-        Write-Host $(if ($script:lang -eq "EN") { "  [+] Remote RPC endpoint enabled + Spooler restarted (Ready for client connections)." } else { "  [+] Endpoint RPC jarak jauh aktif + Spooler direstart (Siap menerima koneksi klien)." }) -ForegroundColor Green
+        Write-Log (Get-AppText "RegisterSpoolerRemoteRpcEndPoint policy enforced (Value=1) + Spooler restarted." -Zh "已应用 RegisterSpoolerRemoteRpcEndPoint=1 并重启打印后台处理服务。") -Type "SUCCESS" -NoConsole
+        Write-Host (Get-AppText "  [+] Remote RPC endpoint enabled + Spooler restarted (Ready for client connections)." "  [+] Endpoint RPC jarak jauh aktif + Spooler direstart (Siap menerima koneksi klien)." "  [+] 已启用远程 RPC 终结点并重启打印后台处理服务，客户端可以连接。") -ForegroundColor Green
     }
     catch {
-        Write-Log "Failed to enforce RegisterSpoolerRemoteRpcEndPoint: $($_.Exception.Message)" -Type "WARNING"
+        Write-Log (Get-AppText "Failed to enforce RegisterSpoolerRemoteRpcEndPoint: $($_.Exception.Message)" -Zh "应用 RegisterSpoolerRemoteRpcEndPoint 失败：$($_.Exception.Message)") -Type "WARNING"
     }
 }
 
 function AllFix-Core {
     Clear-Screen
     $isEN = ($script:lang -eq "EN")
-    $title = if ($isEN) { "EXECUTING ALLFIX (50 AUTOMATED FIXES)" } else { "MENJALANKAN ALLFIX (50 PERBAIKAN OTOMATIS SEKALIGUS)" }
+    $title = (Get-AppText "EXECUTING ALLFIX (50 AUTOMATED FIXES)" "MENJALANKAN ALLFIX (50 PERBAIKAN OTOMATIS SEKALIGUS)" "正在运行 ALLFIX（50 项自动修复）")
     Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
-    Write-Log "RUN ALLFIX (SILENT=$script:silentNuke, LANG=$script:lang)" -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "RUN ALLFIX (SILENT=$script:silentNuke, LANG=$script:lang)" -Zh "运行 ALLFIX（静默=$script:silentNuke，语言=$script:lang）") -Type "INFO" -NoConsole
 
-    Write-Host $(if ($isEN) { "  [*] [1/50] Detecting Operating System..." } else { "  [*] [1/50] Mendeteksi Sistem Operasi..." }) -ForegroundColor Cyan
-    Write-Host "      $script:productName Build $script:buildNumber" -ForegroundColor Gray
+    Write-Host (Get-AppText "  [*] [1/50] Detecting Operating System..." "  [*] [1/50] Mendeteksi Sistem Operasi..." "  [*] [1/50] 正在检测操作系统……") -ForegroundColor Cyan
+    Write-Host (Get-AppText "      $script:productName Build $script:buildNumber" -Zh "      $script:productName，内部版本 $script:buildNumber") -ForegroundColor Gray
 
-    Write-Host $(if ($isEN) { "  [*] [2/50] Securing Registry Backup..." } else { "  [*] [2/50] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [2/50] Securing Registry Backup..." "  [*] [2/50] Mengamankan Cadangan Registri (Backup)..." "  [*] [2/50] 正在备份注册表……") -ForegroundColor Cyan
     Backup-Registry
 
-    Write-Host $(if ($isEN) { "  [*] [3/50] Refreshing Group Policy cache (gpupdate)..." } else { "  [*] [3/50] Memperbarui Cache Kebijakan Sistem (gpupdate)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [3/50] Refreshing Group Policy cache (gpupdate)..." "  [*] [3/50] Memperbarui Cache Kebijakan Sistem (gpupdate)..." "  [*] [3/50] 正在刷新组策略缓存（gpupdate）……") -ForegroundColor Cyan
     try { $LASTEXITCODE = 0; gpupdate /force > $null 2>&1 } catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [4/50] Auditing & Initializing RPC / DCOM Services..." } else { "  [*] [4/50] Memeriksa & Mengaktifkan Layanan RPC & DCOM..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [4/50] Auditing & Initializing RPC / DCOM Services..." "  [*] [4/50] Memeriksa & Mengaktifkan Layanan RPC & DCOM..." "  [*] [4/50] 正在检查并初始化 RPC / DCOM 服务……") -ForegroundColor Cyan
     Check-RPC
 
-    Write-Host $(if ($isEN) { "  [*] [5/50] Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." } else { "  [*] [5/50] Memperbaiki Error 0x0000011b (RpcAuthnLevelPrivacy)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [5/50] Patching Error 0x0000011b (RpcAuthnLevelPrivacy)..." "  [*] [5/50] Memperbaiki Error 0x0000011b (RpcAuthnLevelPrivacy)..." "  [*] [5/50] 正在修复 0x0000011b（RpcAuthnLevelPrivacy）……") -ForegroundColor Cyan
     Fix-RpcAuthn0x0000011b
 
-    Write-Host $(if ($isEN) { "  [*] [6/50] Deep Fix Error 0x00000709 / 0x00000006 (Multi-Layer RPC & Point and Print)..." } else { "  [*] [6/50] Memperbaiki Error 0x00000709 / 0x00000006 (Jalur RPC & Point and Print)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [6/50] Deep Fix Error 0x00000709 / 0x00000006 (Multi-Layer RPC & Point and Print)..." "  [*] [6/50] Memperbaiki Error 0x00000709 / 0x00000006 (Jalur RPC & Point and Print)..." "  [*] [6/50] 正在修复 0x00000709 / 0x00000006（RPC 和指向和打印）……") -ForegroundColor Cyan
     Fix-Deep0x00000709
     Optimize-HostPrinters
 
-    Write-Host $(if ($isEN) { "  [*] [7/50] Aligning KB5089549 Driver Policy & HKCU Permissions..." } else { "  [*] [7/50] Menyelaraskan Kebijakan Driver & Izin Registri HKCU..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [7/50] Aligning KB5089549 Driver Policy & HKCU Permissions..." "  [*] [7/50] Menyelaraskan Kebijakan Driver & Izin Registri HKCU..." "  [*] [7/50] 正在调整 KB5089549 驱动程序策略和 HKCU 权限……") -ForegroundColor Cyan
     Fix-CrossSignedDriverPolicy
     Fix-HKCU-PrinterKeyPerms
 
-    Write-Host $(if ($isEN) { "  [*] [8/50] Bypassing Error 0x00000bc4 (No Printers Found)..." } else { "  [*] [8/50] Mengatasi Error 0x00000bc4 (Printer Jaringan Tidak Ditemukan)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [8/50] Bypassing Error 0x00000bc4 (No Printers Found)..." "  [*] [8/50] Mengatasi Error 0x00000bc4 (Printer Jaringan Tidak Ditemukan)..." "  [*] [8/50] 正在修复 0x00000bc4（找不到打印机）……") -ForegroundColor Cyan
     Fix-Discovery0x00000bc4
 
-    Write-Host $(if ($isEN) { "  [*] [9/50] Fixing Error 0x00000040 (KeepConn & Network Availability)..." } else { "  [*] [9/50] Memperbaiki Error 0x00000040 (KeepConn & Nama Jaringan)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [9/50] Fixing Error 0x00000040 (KeepConn & Network Availability)..." "  [*] [9/50] Memperbaiki Error 0x00000040 (KeepConn & Nama Jaringan)..." "  [*] [9/50] 正在修复 0x00000040（KeepConn 和网络可用性）……") -ForegroundColor Cyan
     Fix-Network0x00000040
 
-    Write-Host $(if ($isEN) { "  [*] [10/50] Fixing Error 0x00000002 (CopyFilesPolicy Driver Ingestion)..." } else { "  [*] [10/50] Mengatasi Error 0x00000002 (Kebijakan Salin Berkas Driver)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [10/50] Fixing Error 0x00000002 (CopyFilesPolicy Driver Ingestion)..." "  [*] [10/50] Mengatasi Error 0x00000002 (Kebijakan Salin Berkas Driver)..." "  [*] [10/50] 正在修复 0x00000002（驱动程序文件复制策略）……") -ForegroundColor Cyan
     Fix-DriverCopy0x00000002
 
-    Write-Host $(if ($isEN) { "  [*] [11/50] Fixing Error 0x0000007e (RPC Bitness Mismatch 32/64-bit)..." } else { "  [*] [11/50] Mengatasi Error 0x0000007e (Bitness Driver 32/64-bit)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [11/50] Fixing Error 0x0000007e (RPC Bitness Mismatch 32/64-bit)..." "  [*] [11/50] Mengatasi Error 0x0000007e (Bitness Driver 32/64-bit)..." "  [*] [11/50] 正在修复 0x0000007e（RPC 驱动程序位数不符）……") -ForegroundColor Cyan
     Fix-RpcBitness0x0000007e
 
-    Write-Host $(if ($isEN) { "  [*] [12/50] Enabling DnsOnWire, StrictNameChecking & UAC Token Filter Bypass..." } else { "  [*] [12/50] Mengaktifkan Nama Jaringan & Bypass Filter Token UAC..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [12/50] Enabling DnsOnWire, StrictNameChecking & UAC Token Filter Bypass..." "  [*] [12/50] Mengaktifkan Nama Jaringan & Bypass Filter Token UAC..." "  [*] [12/50] 正在调整 DnsOnWire、名称检查和 UAC 令牌筛选……") -ForegroundColor Cyan
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name DnsOnWire -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" -Name DisableStrictNameChecking -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue
@@ -4247,51 +4213,51 @@ function AllFix-Core {
     catch {}
     Fix-UACTokenFilter
 
-    Write-Host $(if ($isEN) { "  [*] [13/50] Disabling SMB Signing Requirement (Fix Win 11 Access)..." } else { "  [*] [13/50] Mematikan Wajib SMB Signing (Fix Windows 11 Gagal Konek)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [13/50] Disabling SMB Signing Requirement (Fix Win 11 Access)..." "  [*] [13/50] Mematikan Wajib SMB Signing (Fix Windows 11 Gagal Konek)..." "  [*] [13/50] 正在取消强制 SMB 签名……") -ForegroundColor Cyan
     Fix-SMBSigning
 
-    Write-Host $(if ($isEN) { "  [*] [14/50] Enforcing Modern SMB2/SMB3 Compatibility & Provider Order..." } else { "  [*] [14/50] Memastikan Kompatibilitas Modern SMB2/SMB3 & Urutan Provider..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [14/50] Enforcing Modern SMB2/SMB3 Compatibility & Provider Order..." "  [*] [14/50] Memastikan Kompatibilitas Modern SMB2/SMB3 & Urutan Provider..." "  [*] [14/50] 正在配置 SMB2/SMB3 兼容性和网络提供程序顺序……") -ForegroundColor Cyan
     Fix-ModernSMB
     Fix-ProviderOrder
 
-    Write-Host $(if ($isEN) { "  [*] [15/50] Enforcing RPC via Named Pipes & TCP Pathways..." } else { "  [*] [15/50] Mengaktifkan RPC via Named Pipes & TCP..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [15/50] Enforcing RPC via Named Pipes & TCP Pathways..." "  [*] [15/50] Mengaktifkan RPC via Named Pipes & TCP..." "  [*] [15/50] 正在配置 RPC 命名管道和 TCP……") -ForegroundColor Cyan
     Fix-NamedPipes
 
-    Write-Host $(if ($isEN) { "  [*] [16/50] Disabling Client-Side Rendering (CSR)..." } else { "  [*] [16/50] Mematikan Client-Side Rendering (CSR)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [16/50] Disabling Client-Side Rendering (CSR)..." "  [*] [16/50] Mematikan Client-Side Rendering (CSR)..." "  [*] [16/50] 正在禁用客户端呈现（CSR）……") -ForegroundColor Cyan
     Fix-CSR
 
-    Write-Host $(if ($isEN) { "  [*] [17/50] Disabling Print Driver Isolation Policy..." } else { "  [*] [17/50] Mematikan Isolasi Driver Printer..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [17/50] Disabling Print Driver Isolation Policy..." "  [*] [17/50] Mematikan Isolasi Driver Printer..." "  [*] [17/50] 正在禁用打印驱动程序隔离……") -ForegroundColor Cyan
     try {
         Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force
     }
     catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [18/50] Starting Discovery Services (mDNS, WSD, NetBIOS)..." } else { "  [*] [18/50] Mengaktifkan Layanan Penemuan Jaringan (mDNS, WSD, NetBIOS)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [18/50] Starting Discovery Services (mDNS, WSD, NetBIOS)..." "  [*] [18/50] Mengaktifkan Layanan Penemuan Jaringan (mDNS, WSD, NetBIOS)..." "  [*] [18/50] 正在启动网络发现服务（mDNS、WSD、NetBIOS）……") -ForegroundColor Cyan
     Fix-mDNS
     Fix-NetworkServices
 
-    Write-Host $(if ($isEN) { "  [*] [19/50] Configuring Windows Firewall Rules for File & Printer Sharing..." } else { "  [*] [19/50] Membuka Akses Firewall untuk Printer & Berbagi Berkas..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [19/50] Configuring Windows Firewall Rules for File & Printer Sharing..." "  [*] [19/50] Membuka Akses Firewall untuk Printer & Berbagi Berkas..." "  [*] [19/50] 正在配置文件和打印机共享防火墙规则……") -ForegroundColor Cyan
     Open-Firewall
     Fix-WSDFirewall
 
-    Write-Host $(if ($isEN) { "  [*] [20/50] Opening SMB Guest Access & Dropping Anonymous Blocks..." } else { "  [*] [20/50] Membuka Akses SMB Guest & Anonymous..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [20/50] Opening SMB Guest Access & Dropping Anonymous Blocks..." "  [*] [20/50] Membuka Akses SMB Guest & Anonymous..." "  [*] [20/50] 正在配置 SMB 来宾和匿名访问……") -ForegroundColor Cyan
     Enable-SMBGuest
 
-    Write-Host $(if ($isEN) { "  [*] [21/50] Disabling Password Protected Network Sharing..." } else { "  [*] [21/50] Mematikan Berbagi Berproteksi Password..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [21/50] Disabling Password Protected Network Sharing..." "  [*] [21/50] Mematikan Berbagi Berproteksi Password..." "  [*] [21/50] 正在关闭密码保护共享……") -ForegroundColor Cyan
     Disable-PasswordSharing
 
-    Write-Host $(if ($isEN) { "  [*] [22/50] Aligning LSA Protection, NTLMv2 & Credential Guard..." } else { "  [*] [22/50] Menyelaraskan Proteksi LSA, Otentikasi NTLMv2 & Credential Guard..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [22/50] Aligning LSA Protection, NTLMv2 & Credential Guard..." "  [*] [22/50] Menyelaraskan Proteksi LSA, Otentikasi NTLMv2 & Credential Guard..." "  [*] [22/50] 正在调整 LSA 保护、NTLMv2 和 Credential Guard……") -ForegroundColor Cyan
     Fix-LSAProtection
     Fix-NTLMv2
     Fix-CredentialGuard
 
-    Write-Host $(if ($isEN) { "  [*] [23/50] Bypassing Smart App Control (SAC) Driver Block..." } else { "  [*] [23/50] Mengatasi Pembatasan Smart App Control (SAC)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [23/50] Bypassing Smart App Control (SAC) Driver Block..." "  [*] [23/50] Mengatasi Pembatasan Smart App Control (SAC)..." "  [*] [23/50] 正在调整智能应用控制（SAC）的驱动程序限制……") -ForegroundColor Cyan
     Fix-SAC
 
-    Write-Host $(if ($isEN) { "  [*] [24/50] Initializing IPP & Mopria Print Sharing Foundation..." } else { "  [*] [24/50] Menyiapkan Fondasi Berbagi IPP & Mopria..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [24/50] Initializing IPP & Mopria Print Sharing Foundation..." "  [*] [24/50] Menyiapkan Fondasi Berbagi IPP & Mopria..." "  [*] [24/50] 正在配置 IPP 和 Mopria 打印共享……") -ForegroundColor Cyan
     Fix-IPPSharing
 
-    Write-Host $(if ($isEN) { "  [*] [25/50] Disabling WPP (Allowing Legacy Network Printer Drivers)..." } else { "  [*] [25/50] Menonaktifkan WPP untuk Mengizinkan Driver Jaringan..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [25/50] Disabling WPP (Allowing Legacy Network Printer Drivers)..." "  [*] [25/50] Menonaktifkan WPP untuk Mengizinkan Driver Jaringan..." "  [*] [25/50] 正在禁用 Windows 受保护打印（WPP），以允许旧版网络打印机驱动……") -ForegroundColor Cyan
     try {
         $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
         if (-not (Test-Path $wppKey)) { New-Item -Path $wppKey -Force | Out-Null }
@@ -4299,95 +4265,95 @@ function AllFix-Core {
     }
     catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [26/50] Configuring RDP Printer Redirection & LPD Protocols..." } else { "  [*] [26/50] Menyesuaikan Protokol Printer RDP & LPD..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [26/50] Configuring RDP Printer Redirection & LPD Protocols..." "  [*] [26/50] Menyesuaikan Protokol Printer RDP & LPD..." "  [*] [26/50] 正在配置 RDP 打印机重定向和 LPD 协议……") -ForegroundColor Cyan
     Fix-RDPPrinter
     Manage-LPR
 
-    Write-Host $(if ($isEN) { "  [*] [27/50] Forcing Network Connection Profiles to Private Mode..." } else { "  [*] [27/50] Mengubah Kategori Jaringan ke Mode Private..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [27/50] Forcing Network Connection Profiles to Private Mode..." "  [*] [27/50] Mengubah Kategori Jaringan ke Mode Private..." "  [*] [27/50] 正在将网络配置文件设为专用……") -ForegroundColor Cyan
     Set-NetworkPrivate
     Disable-FastStartup
 
-    Write-Host $(if ($isEN) { "  [*] [28/50] Deprioritizing Hyper-V / WSL Virtual Network Adapters..." } else { "  [*] [28/50] Menyesuaikan Prioritas Adaptor Jaringan Virtual Hyper-V..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [28/50] Deprioritizing Hyper-V / WSL Virtual Network Adapters..." "  [*] [28/50] Menyesuaikan Prioritas Adaptor Jaringan Virtual Hyper-V..." "  [*] [28/50] 正在降低 Hyper-V / WSL 虚拟网卡的优先级……") -ForegroundColor Cyan
     Fix-HyperVConflict
 
-    Write-Host $(if ($isEN) { "  [*] [29/50] Flushing DNS Cache & Refreshing Network Tables..." } else { "  [*] [29/50] Membersihkan Cache DNS & Tabel Resolusi Jaringan..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [29/50] Flushing DNS Cache & Refreshing Network Tables..." "  [*] [29/50] Membersihkan Cache DNS & Tabel Resolusi Jaringan..." "  [*] [29/50] 正在刷新 DNS 缓存和网络表……") -ForegroundColor Cyan
     Reset-Network
 
-    Write-Host $(if ($isEN) { "  [*] [30/50] Stopping Print Spooler Service..." } else { "  [*] [30/50] Menghentikan Sementara Layanan Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [30/50] Stopping Print Spooler Service..." "  [*] [30/50] Menghentikan Sementara Layanan Spooler..." "  [*] [30/50] 正在停止打印后台处理服务……") -ForegroundColor Cyan
     Stop-Service spooler -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
 
-    Write-Host $(if ($isEN) { "  [*] [31/50] Configuring Spooler Auto-Restart on Failure..." } else { "  [*] [31/50] Mengatur Pemulihan Otomatis Spooler Saat Crash..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [31/50] Configuring Spooler Auto-Restart on Failure..." "  [*] [31/50] Mengatur Pemulihan Otomatis Spooler Saat Crash..." "  [*] [31/50] 正在配置打印后台处理服务的故障恢复……") -ForegroundColor Cyan
     Set-SpoolerRecovery
 
-    Write-Host $(if ($isEN) { "  [*] [32/50] Purging Stale Spooler Dependencies (http & RPCSS)..." } else { "  [*] [32/50] Membersihkan Dependensi Layanan Spooler (http & RPCSS)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [32/50] Purging Stale Spooler Dependencies (http & RPCSS)..." "  [*] [32/50] Membersihkan Dependensi Layanan Spooler (http & RPCSS)..." "  [*] [32/50] 正在重置打印后台处理服务依赖项（HTTP 和 RPCSS）……") -ForegroundColor Cyan
     Reset-SpoolerDependency
 
-    Write-Host $(if ($isEN) { "  [*] [33/50] Resetting PRINTERS Folder Permissions (Universal SID)..." } else { "  [*] [33/50] Mereset Hak Akses Folder Antrean Cetak PRINTERS..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [33/50] Resetting PRINTERS Folder Permissions (Universal SID)..." "  [*] [33/50] Mereset Hak Akses Folder Antrean Cetak PRINTERS..." "  [*] [33/50] 正在重置 PRINTERS 目录权限……") -ForegroundColor Cyan
     Reset-SpoolerPerm
 
-    Write-Host $(if ($isEN) { "  [*] [34/50] Purging Stale Spooler Queue & Splwow64 Handles..." } else { "  [*] [34/50] Membersihkan Antrean Spooler yang Menumpuk..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [34/50] Purging Stale Spooler Queue & Splwow64 Handles..." "  [*] [34/50] Membersihkan Antrean Spooler yang Menumpuk..." "  [*] [34/50] 正在清理残留打印作业和 Splwow64 句柄……") -ForegroundColor Cyan
     Reset-Spooler
 
-    Write-Host $(if ($isEN) { "  [*] [35/50] Bypassing AppContainer Loopback for Edge & UWP Apps..." } else { "  [*] [35/50] Menyesuaikan Izin Loopback Aplikasi Windows & Edge..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [35/50] Bypassing AppContainer Loopback for Edge & UWP Apps..." "  [*] [35/50] Menyesuaikan Izin Loopback Aplikasi Windows & Edge..." "  [*] [35/50] 正在调整 Edge 和 UWP 的 AppContainer 环回限制……") -ForegroundColor Cyan
     Fix-UWPPrinting
 
-    Write-Host $(if ($isEN) { "  [*] [36/50] Applying Advanced Point & Print Elevation Overrides..." } else { "  [*] [36/50] Menerapkan Override Kebijakan Point and Print..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [36/50] Applying Advanced Point & Print Elevation Overrides..." "  [*] [36/50] Menerapkan Override Kebijakan Point and Print..." "  [*] [36/50] 正在调整指向和打印的提权策略……") -ForegroundColor Cyan
     Fix-AdvancedPointAndPrint
 
-    Write-Host $(if ($isEN) { "  [*] [37/50] Auditing Spooler Crash Auto-Recovery Configuration..." } else { "  [*] [37/50] Memeriksa Konfigurasi Pemulihan Otomatis Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [37/50] Auditing Spooler Crash Auto-Recovery Configuration..." "  [*] [37/50] Memeriksa Konfigurasi Pemulihan Otomatis Spooler..." "  [*] [37/50] 正在核查打印后台处理服务故障恢复配置……") -ForegroundColor Cyan
     Test-SpoolerRecovery
 
-    Write-Host $(if ($isEN) { "  [*] [38/50] Restarting Background Intelligent Transfer Service (BITS)..." } else { "  [*] [38/50] Merestart Layanan Transfer Berkas Latar Belakang (BITS)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [38/50] Restarting Background Intelligent Transfer Service (BITS)..." "  [*] [38/50] Merestart Layanan Transfer Berkas Latar Belakang (BITS)..." "  [*] [38/50] 正在重启后台智能传输服务（BITS）……") -ForegroundColor Cyan
     Manage-BITS
 
-    Write-Host $(if ($isEN) { "  [*] [39/50] Verifying Spooler Status..." } else { "  [*] [39/50] Memastikan Layanan Spooler Berjalan Normal..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [39/50] Verifying Spooler Status..." "  [*] [39/50] Memastikan Layanan Spooler Berjalan Normal..." "  [*] [39/50] 正在检查打印后台处理服务状态……") -ForegroundColor Cyan
     if ((Get-Service spooler).Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
-    Write-Host $(if ($isEN) { "  [+] Print Spooler validated operational." } else { "  [+] Layanan Spooler aktif dan terverifikasi normal." }) -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] Print Spooler validated operational." "  [+] Layanan Spooler aktif dan terverifikasi normal." "  [+] 打印后台处理服务正在运行。") -ForegroundColor Green
 
-    Write-Host $(if ($isEN) { "  [*] [40/50] Purging Kerberos Ticket Cache..." } else { "  [*] [40/50] Membersihkan Tiket Otentikasi Kerberos..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [40/50] Purging Kerberos Ticket Cache..." "  [*] [40/50] Membersihkan Tiket Otentikasi Kerberos..." "  [*] [40/50] 正在清理 Kerberos 票证缓存……") -ForegroundColor Cyan
     try { $LASTEXITCODE = 0; klist purge > $null 2>&1 } catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [41/50] Validating System Diagnostic Service (WdiSystemHost)..." } else { "  [*] [41/50] Memeriksa Layanan Diagnostik Sistem (WdiSystemHost)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [41/50] Validating System Diagnostic Service (WdiSystemHost)..." "  [*] [41/50] Memeriksa Layanan Diagnostik Sistem (WdiSystemHost)..." "  [*] [41/50] 正在检查诊断系统主机服务（WdiSystemHost）……") -ForegroundColor Cyan
     try {
         $wdi = Get-Service WdiSystemHost -ErrorAction SilentlyContinue
         if ($wdi -and $wdi.Status -ne 'Running') { Start-Service WdiSystemHost -ErrorAction SilentlyContinue }
     } catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [42/50] Registering Multicast DNS..." } else { "  [*] [42/50] Mendaftarkan Ulang DNS Multicast..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [42/50] Registering Multicast DNS..." "  [*] [42/50] Mendaftarkan Ulang DNS Multicast..." "  [*] [42/50] 正在注册多播 DNS……") -ForegroundColor Cyan
     try { $LASTEXITCODE = 0; ipconfig /registerdns > $null 2>&1 } catch {}
 
-    Write-Host $(if ($isEN) { "  [*] [43/50] Generating System Restore Point..." } else { "  [*] [43/50] Membuat Titik Pemulihan Sistem (Restore Point)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [43/50] Generating System Restore Point..." "  [*] [43/50] Membuat Titik Pemulihan Sistem (Restore Point)..." "  [*] [43/50] 正在创建系统还原点……") -ForegroundColor Cyan
     Create-RestorePoint
 
-    Write-Host $(if ($isEN) { "  [*] [44/50] Scanning & Optimizing V4 Print Class Drivers..." } else { "  [*] [44/50] Memeriksa & Mengoptimalkan Driver Printer Kelas V4..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [44/50] Scanning & Optimizing V4 Print Class Drivers..." "  [*] [44/50] Memeriksa & Mengoptimalkan Driver Printer Kelas V4..." "  [*] [44/50] 正在检查并优化 V4 打印类驱动程序……") -ForegroundColor Cyan
     Fix-V4ClassDriver -NoBanner
 
-    Write-Host $(if ($isEN) { "  [*] [45/50] Configuring NullSessionPipes & Anonymous Spooler Access..." } else { "  [*] [45/50] Mengonfigurasi Akses NullSessionPipes & Berbagi Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [45/50] Configuring NullSessionPipes & Anonymous Spooler Access..." "  [*] [45/50] Mengonfigurasi Akses NullSessionPipes & Berbagi Spooler..." "  [*] [45/50] 正在配置 NullSessionPipes 和打印服务匿名访问……") -ForegroundColor Cyan
     Fix-NullSessionPipes
 
-    Write-Host $(if ($isEN) { "  [*] [46/50] Flushing ARP Cache & NetBIOS Name Resolution Tables..." } else { "  [*] [46/50] Membersihkan Cache ARP & Tabel Resolusi Nama NetBIOS..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [46/50] Flushing ARP Cache & NetBIOS Name Resolution Tables..." "  [*] [46/50] Membersihkan Cache ARP & Tabel Resolusi Nama NetBIOS..." "  [*] [46/50] 正在清理 ARP 缓存和 NetBIOS 名称表……") -ForegroundColor Cyan
     Reset-ArpAndRouteTable
 
-    Write-Host $(if ($isEN) { "  [*] [47/50] Enforcing Spooler Remote RPC Endpoint Policy..." } else { "  [*] [47/50] Mengizinkan Kebijakan Endpoint RPC Jarak Jauh Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [47/50] Enforcing Spooler Remote RPC Endpoint Policy..." "  [*] [47/50] Mengizinkan Kebijakan Endpoint RPC Jarak Jauh Spooler..." "  [*] [47/50] 正在配置打印服务的远程 RPC 终结点策略……") -ForegroundColor Cyan
     Fix-RemoteSpoolerRpcEndpoint
 
-    Write-Host $(if ($isEN) { "  [*] [48/50] Sanitizing Printer Share Names (Removing illegal characters)..." } else { "  [*] [48/50] Merapikan Nama Share Printer dari Karakter Ilegal..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [48/50] Sanitizing Printer Share Names (Removing illegal characters)..." "  [*] [48/50] Merapikan Nama Share Printer dari Karakter Ilegal..." "  [*] [48/50] 正在清理打印机共享名称中的无效字符……") -ForegroundColor Cyan
     Sanitize-PrinterShareName -NoBanner
 
-    Write-Host $(if ($isEN) { "  [*] [49/50] Deploying Post-Update Auto-Reapply Scheduled Task..." } else { "  [*] [49/50] Memasang Tugas Pemulihan Otomatis Paska Update Windows..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [49/50] Deploying Post-Update Auto-Reapply Scheduled Task..." "  [*] [49/50] Memasang Tugas Pemulihan Otomatis Paska Update Windows..." "  [*] [49/50] 正在创建更新后重新应用设置的计划任务……") -ForegroundColor Cyan
     Set-PostPatchTuesdayTask
 
-    Write-Host $(if ($isEN) { "  [*] [50/50] Parsing PrintService Event Log & Final Spooler Validation..." } else { "  [*] [50/50] Menganalisis Log Peristiwa Cetak & Validasi Akhir Spooler..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] [50/50] Parsing PrintService Event Log & Final Spooler Validation..." "  [*] [50/50] Menganalisis Log Peristiwa Cetak & Validasi Akhir Spooler..." "  [*] [50/50] 正在分析打印服务事件日志并验证服务状态……") -ForegroundColor Cyan
     Parse-PrintEventLog -NoBanner
     $sp = Get-Service spooler -ErrorAction SilentlyContinue
     if ($sp -and $sp.Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue -WarningAction SilentlyContinue 3>$null }
-    Write-Host $(if ($isEN) { "  [+] All validations passed. Print Spooler running smoothly." } else { "  [+] Seluruh validasi selesai. Layanan Spooler berjalan sempurna." }) -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] All validations passed. Print Spooler running smoothly." "  [+] Seluruh validasi selesai. Layanan Spooler berjalan sempurna." "  [+] 验证通过。打印后台处理服务运行正常。") -ForegroundColor Green
 
-    Write-Log $(if ($isEN) { "ALLFIX CONCLUDED" } else { "ALLFIX SELESAI" }) -Type "SUCCESS" -NoConsole
+    Write-Log (Get-AppText "ALLFIX CONCLUDED" "ALLFIX SELESAI" "ALLFIX 执行完毕") -Type "SUCCESS" -NoConsole
 
     if ($script:silentNuke) {
         Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
-        $rebootMsg = if ($isEN) { "    [+] ALLFIX COMPLETED! REBOOTING SYSTEM IN 3 SECONDS..." } else { "    [+] ALLFIX SELESAI! KOMPUTER AKAN MERESTART DALAM 3 DETIK..." }
+        $rebootMsg = (Get-AppText "    [+] ALLFIX COMPLETED! REBOOTING SYSTEM IN 3 SECONDS..." "    [+] ALLFIX SELESAI! KOMPUTER AKAN MERESTART DALAM 3 DETIK..." "    [+] ALLFIX 已完成！系统将在 3 秒后重启……")
         Write-Host $rebootMsg -ForegroundColor Green
         Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
         Start-Sleep -Seconds 3
@@ -4396,7 +4362,10 @@ function AllFix-Core {
     }
 
     Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
-    if ($isEN) {
+    if ($script:lang -eq "ZH-CN") {
+        Write-Host "  [i] 域环境提示：如果主机已加入 AD 域，请在 secpol.msc 中检查「从网络访问此计算机」权限。" -ForegroundColor Yellow
+        Write-Host "  [i] 仍然无法连接？请保存凭据 [菜单 6 -> 1] 或映射本地 UNC 端口 [菜单 7 -> 1]。" -ForegroundColor Green
+    } elseif ($isEN) {
         Write-Host "  [i] DOMAIN NOTICE: If host is AD-joined, verify 'Access this computer from network' in secpol.msc." -ForegroundColor Yellow
         Write-Host "  [i] STILL DENIED? Use Credential Injection [Menu 6 -> 1] or Local Port UNC Bypass [Menu 7 -> 1]." -ForegroundColor Green
     } else {
@@ -4406,10 +4375,10 @@ function AllFix-Core {
     }
 
     if (-not $script:NoPause) {
-        $promptErr = if ($isEN) { "   [?] View execution error logs? (Y/N)" } else { "   [?] Tampilkan catatan error eksekusi jika ada? (Y/N)" }
+        $promptErr = (Get-AppText "   [?] View execution error logs? (Y/N)" "   [?] Tampilkan catatan error eksekusi jika ada? (Y/N)" "   [?] 查看本次运行的错误日志？(Y/N)")
         $checkError = Read-Host $promptErr
         if ($checkError -match '^[yY]') {
-            Write-Host $(if ($isEN) { "`n   --- ERROR SCAN RESULTS (CURRENT SESSION) ---" } else { "`n   --- HASIL PEMINDAIAN ERROR (SESI INI) ---" }) -ForegroundColor Cyan
+            Write-Host (Get-AppText "`n   --- ERROR SCAN RESULTS (CURRENT SESSION) ---" "`n   --- HASIL PEMINDAIAN ERROR (SESI INI) ---" "`n   --- 本次运行的错误扫描结果 ---") -ForegroundColor Cyan
             $sessionErrors = @()
             if (Test-Path $script:logFile) {
                 $allLogLines = Get-Content -Path $script:logFile -ErrorAction SilentlyContinue
@@ -4431,42 +4400,41 @@ function AllFix-Core {
                 $sessionErrors | ForEach-Object { Write-Host "   $_" -ForegroundColor Red }
             }
             else {
-                Write-Host $(if ($isEN) { "   [+] No errors recorded during this execution session." } else { "   [+] Tidak ada error yang tercatat selama sesi eksekusi ini." }) -ForegroundColor Green
-                Write-Host $(if ($isEN) { "   [i] Full historical logs: $script:logFile" } else { "   [i] Riwayat log lengkap: $script:logFile" }) -ForegroundColor Gray
+                Write-Host (Get-AppText "   [+] No errors recorded during this execution session." "   [+] Tidak ada error yang tercatat selama sesi eksekusi ini." "   [+] 本次运行未记录错误。") -ForegroundColor Green
+                Write-Host (Get-AppText "   [i] Full historical logs: $script:logFile" "   [i] Riwayat log lengkap: $script:logFile" "   [i] 完整历史日志：$script:logFile") -ForegroundColor Gray
             }
             Write-Host "   ------------------------------`n"
         }
 
-        $promptReboot = if ($isEN) { "   [?] Execute immediate system reboot? (Y/N)" } else { "   [?] Restart komputer sekarang untuk menerapkan seluruh perubahan? (Y/N)" }
+        $promptReboot = (Get-AppText "   [?] Execute immediate system reboot? (Y/N)" "   [?] Restart komputer sekarang untuk menerapkan seluruh perubahan? (Y/N)" "   [?] 立即重新启动系统？(Y/N)")
         $allFixRestart = Read-Host $promptReboot
         if ($allFixRestart -match '^[yY]') {
-            Write-Host $(if ($isEN) { "  [*] Proceeding, rebooting in 5 seconds..." } else { "  [*] Mempersiapkan restart dalam 5 detik..." }) -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Proceeding, rebooting in 5 seconds..." "  [*] Mempersiapkan restart dalam 5 detik..." "  [*] 系统将在 5 秒后重启……") -ForegroundColor Cyan
             Invoke-SystemReboot
         }
         else {
-            Write-Host $(if ($isEN) { "  [*] Reboot manually to apply all security changes." } else { "  [*] Silakan restart komputer secara manual nanti agar seluruh perbaikan aktif." }) -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Reboot manually to apply all security changes." "  [*] Silakan restart komputer secara manual nanti agar seluruh perbaikan aktif." "  [*] 请手动重启，使所有设置生效。") -ForegroundColor Cyan
         }
     } else {
-        Write-Host $(if ($isEN) { "  [*] Unattended execution finished. Please reboot to ensure all changes take effect." } else { "  [*] Eksekusi otomatis selesai. Silakan restart komputer agar seluruh perubahan aktif." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Unattended execution finished. Please reboot to ensure all changes take effect." "  [*] Eksekusi otomatis selesai. Silakan restart komputer agar seluruh perubahan aktif." "  [*] 无人值守执行已结束。请重启，使所有更改生效。") -ForegroundColor Cyan
     }
 }
 
 function Extreme-25H2 {
     Clear-Screen
-    $isEN = ($script:lang -eq "EN")
     Write-Host "`n  ===================================================================================================" -ForegroundColor Cyan
-    $extremeTitle = if ($isEN) { "        EXTREME PATH FOR WIN 11 24H2 / 25H2 / 26H2+ & ARM64" } else { "        PERBAIKAN MENDALAM WINDOWS 11 TERBARU (24H2 / 25H2 / 26H2+ & ARM64)" }
+    $extremeTitle = (Get-AppText "        EXTREME PATH FOR WIN 11 24H2 / 25H2 / 26H2+ & ARM64" "        PERBAIKAN MENDALAM WINDOWS 11 TERBARU (24H2 / 25H2 / 26H2+ & ARM64)" "        Windows 11 深度修复（24H2 / 25H2 / 26H2+ 和 ARM64）")
     Write-Host $extremeTitle -ForegroundColor Yellow
     Write-Host "  ===================================================================================================" -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "  [*] Applying deep policy modifications for strict security Windows 11 environments." } else { "  [*] Menerapkan penyesuaian menyeluruh untuk sistem Windows 11 dengan kebijakan keamanan ketat." }) -ForegroundColor Gray
-    Write-Host $(if ($isEN) { "  [*] Running all automated fixes..." } else { "  [*] Menjalankan seluruh rangkaian perbaikan secara otomatis..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Applying deep policy modifications for strict security Windows 11 environments." "  [*] Menerapkan penyesuaian menyeluruh untuk sistem Windows 11 dengan kebijakan keamanan ketat." "  [*] 正在调整新版 Windows 11 的相关策略。") -ForegroundColor Gray
+    Write-Host (Get-AppText "  [*] Running all automated fixes..." "  [*] Menjalankan seluruh rangkaian perbaikan secara otomatis..." "  [*] 正在运行自动修复项目……") -ForegroundColor Cyan
 
-    Write-Log $(if ($isEN) { "Run Extreme Fix 24H2/25H2/26H2" } else { "Menjalankan Solusi Khusus Windows 11 24H2/25H2/26H2" }) -Type "INFO" -NoConsole
+    Write-Log (Get-AppText "Run Extreme Fix 24H2/25H2/26H2" "Menjalankan Solusi Khusus Windows 11 24H2/25H2/26H2" "运行 Windows 11 24H2 / 25H2 / 26H2 深度修复") -Type "INFO" -NoConsole
 
-    Write-Host $(if ($isEN) { "  [*] Securing Registry Backup..." } else { "  [*] Mengamankan Cadangan Registri (Backup)..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Securing Registry Backup..." "  [*] Mengamankan Cadangan Registri (Backup)..." "  [*] 正在备份注册表……") -ForegroundColor Cyan
     Backup-Registry
 
-    Write-Host $(if ($isEN) { "  [*] Flushing GPO cache before applying fixes..." } else { "  [*] Menyegarkan cache Group Policy sebelum perbaikan..." }) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [*] Flushing GPO cache before applying fixes..." "  [*] Menyegarkan cache Group Policy sebelum perbaikan..." "  [*] 正在刷新组策略缓存……") -ForegroundColor Cyan
     try { $LASTEXITCODE = 0; gpupdate /force > $null 2>&1 } catch {}
 
     Fix-Deep0x00000709
@@ -4524,42 +4492,41 @@ function Extreme-25H2 {
     }
     catch {}
 
-    Write-Log $(if ($isEN) { "Extreme Path completed!" } else { "Perbaikan Mendalam Windows 11 Selesai!" }) -Type "SUCCESS" -NoConsole
-    Write-Host $(if ($isEN) { "  [+] Extreme security changes completed. System reboot is recommended." } else { "  [+] Konfigurasi keamanan Windows 11 berhasil disesuaikan. Disarankan merestart komputer." }) -ForegroundColor Green
+    Write-Log (Get-AppText "Extreme Path completed!" "Perbaikan Mendalam Windows 11 Selesai!" "Windows 11 深度修复已完成。") -Type "SUCCESS" -NoConsole
+    Write-Host (Get-AppText "  [+] Extreme security changes completed. System reboot is recommended." "  [+] Konfigurasi keamanan Windows 11 berhasil disesuaikan. Disarankan merestart komputer." "  [+] 策略更改已完成，建议重新启动系统。") -ForegroundColor Green
 
     if (-not $script:NoPause) {
-        $extremeRestart = Read-Host $(if ($isEN) { "`n   [?] Execute immediate system reboot now? (Y/N)" } else { "`n   [?] Restart komputer sekarang? (Y/N)" })
+        $extremeRestart = Read-Host (Get-AppText "`n   [?] Execute immediate system reboot now? (Y/N)" "`n   [?] Restart komputer sekarang? (Y/N)" "`n   [?] 立即重新启动系统？(Y/N)")
         if ($extremeRestart -match '^[yY]') { Invoke-SystemReboot }
     } else {
-        Write-Host $(if ($isEN) { "  [*] Unattended execution finished. Please reboot to ensure all changes take effect." } else { "  [*] Eksekusi otomatis selesai. Silakan restart komputer agar seluruh perubahan aktif." }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [*] Unattended execution finished. Please reboot to ensure all changes take effect." "  [*] Eksekusi otomatis selesai. Silakan restart komputer agar seluruh perubahan aktif." "  [*] 无人值守执行已结束。请重启，使所有更改生效。") -ForegroundColor Cyan
     }
 }
 
 function Restart-PC {
-    $msg = if ($script:lang -eq "EN") { "`n  [*] System rebooting in 5 seconds..." } else { "`n  [*] Komputer akan merestart dalam 5 detik..." }
+    $msg = (Get-AppText "`n  [*] System rebooting in 5 seconds..." "`n  [*] Komputer akan merestart dalam 5 detik..." "`n  [*] 系统将在 5 秒后重启……")
     Write-Host $msg -ForegroundColor Yellow
     Start-Sleep -Seconds 5
     Invoke-SystemReboot
 }
 
 function Detect-Win {
-    $isEN = ($script:lang -eq "EN")
     Write-Host "`n  ======================================================================" -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "             WINDOWS & ARCHITECTURE DETECTION" } else { "             DETEKSI VERSI & ARSITEKTUR WINDOWS" }) -ForegroundColor Yellow
+    Write-Host (Get-AppText "             WINDOWS & ARCHITECTURE DETECTION" "             DETEKSI VERSI & ARSITEKTUR WINDOWS" "             Windows 版本和架构检测") -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "  [+] OS Version    : $script:productName" } else { "  [+] Versi OS      : $script:productName" }) -ForegroundColor Green
-    Write-Host $(if ($isEN) { "  [+] OS Build      : $script:buildNumber" } else { "  [+] Build OS      : $script:buildNumber" }) -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] OS Version    : $script:productName" "  [+] Versi OS      : $script:productName" "  [+] 系统版本   ：$script:productName") -ForegroundColor Green
+    Write-Host (Get-AppText "  [+] OS Build      : $script:buildNumber" "  [+] Build OS      : $script:buildNumber" "  [+] 内部版本   ：$script:buildNumber") -ForegroundColor Green
     if ($script:isARM64) {
-        Write-Host $(if ($isEN) { "  [+] Architecture  : ARM64 (Snapdragon / Apple Silicon VM)" } else { "  [+] Arsitektur    : ARM64 (Snapdragon / VM Apple Silicon)" }) -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [+] Architecture  : ARM64 (Snapdragon / Apple Silicon VM)" "  [+] Arsitektur    : ARM64 (Snapdragon / VM Apple Silicon)" "  [+] 处理器架构 ：ARM64（Snapdragon / Apple Silicon 虚拟机）") -ForegroundColor Yellow
     }
     else {
-        Write-Host $(if ($isEN) { "  [+] Architecture  : AMD64 / x64 (64-Bit)" } else { "  [+] Arsitektur    : AMD64 / x64 (64-Bit)" }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [+] Architecture  : AMD64 / x64 (64-Bit)" "  [+] Arsitektur    : AMD64 / x64 (64-Bit)" "  [+] 处理器架构 ：AMD64 / x64（64 位）") -ForegroundColor Cyan
     }
     if ($script:isServer) {
-        Write-Host $(if ($isEN) { "  [+] Edition       : Windows Server Edition" } else { "  [+] Edisi         : Windows Server Edition" }) -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [+] Edition       : Windows Server Edition" "  [+] Edisi         : Windows Server Edition" "  [+] 系统类型   ：Windows Server") -ForegroundColor Yellow
     }
     else {
-        Write-Host $(if ($isEN) { "  [+] Edition       : Windows Client (Home / Pro / Enterprise)" } else { "  [+] Edisi         : Windows Client (Home / Pro / Enterprise)" }) -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [+] Edition       : Windows Client (Home / Pro / Enterprise)" "  [+] Edisi         : Windows Client (Home / Pro / Enterprise)" "  [+] 系统类型   ：Windows 客户端（家庭版 / 专业版 / 企业版）") -ForegroundColor Cyan
     }
 }
 
@@ -4752,79 +4719,167 @@ function Show-Help {
         '90' = @("Remove Spooler Watchdog Scheduled Task", "Deletes SpoolerWatchdog scheduled task from Task Scheduler.", "Cleans up the 5-minute background watchdog when no longer desired.")
     }
 
-    $isEN = ($script:lang -eq "EN")
-    $helpData = if ($isEN) { $helpDataEN } else { $helpDataID }
+    $helpDataZH = @{
+        '1' = @("修复 0x0000011b（RPC 身份验证）", "调整 RpcAuthnLevelPrivacyEnabled，处理 RPC 身份验证引起的共享打印连接失败。", "Windows 更新后出现 0x0000011b。")
+        '2' = @("修复 0x00000709 / 0x00000006", "调整 RPC 命名管道和指向和打印策略，并清除残留连接。", "连接共享打印机失败或提示句柄无效。")
+        '3' = @("修复 0x00000bc4（找不到打印机）", "配置 RPC 命名管道，以发现网络共享打印机。", "网络可用，但搜索不到共享打印机。")
+        '4' = @("修复 0x80070035（找不到网络路径）", "检查并启动 Windows 网络发现所需的服务。", "在网络中找不到目标电脑。")
+        '5' = @("禁用客户端呈现（0x000006d1）", "将打印作业的呈现交给打印服务器。", "客户端驱动程序呈现失败。")
+        '6' = @("修复 0x80070005（打印队列权限）", "重置打印后台处理目录的访问权限。", "提交打印作业时提示拒绝访问。")
+        '7' = @("修复 0x00000040（网络名称不可用）", "调整 KeepConn 并检查打印处理器和端口配置。", "访问共享打印机时连接中断。")
+        '8' = @("修复 0x00000002（驱动程序文件复制）", "调整 CopyFilesPolicy，使客户端能够从主机复制所需文件。", "从主机复制打印机驱动程序失败。")
+        '9' = @("修复 0x0000007e（RPC 驱动程序位数不匹配）", "调整 32 位与 64 位系统之间的打印兼容性设置。", "不同架构的客户端与主机连接失败。")
+        '10' = @("刷新网络和 DNS 缓存", "刷新 DNS、NetBIOS 和 SMB 会话。", "网络不稳定或地址记录已过期。")
+        '11' = @("将网络配置文件设为专用", "将连接的网络配置文件由公用改为专用。", "公用网络配置阻止设备发现或打印共享。")
+        '12' = @("关闭密码保护共享", "调整控制匿名访问与空密码账户的 LSA 设置。", "可信局域网中的无密码打印共享仍提示输入密码。")
+        '13' = @("配置 RPC 命名管道和 TCP", "为打印服务配置 RPC 命名管道及 TCP 通信。", "与目标打印服务之间的 RPC 连接失败。")
+        '14' = @("启用共享和发现的防火墙规则", "启用文件和打印机共享及网络发现的 Windows 防火墙规则。", "防火墙阻止打印共享或网络发现。")
+        '15' = @("管理旧版 SMB 1.0", "启用或禁用 Windows 的 SMB 1.0 可选组件。", "必须连接仅支持 SMB 1.0 的旧设备。")
+        '16' = @("取消强制 SMB 签名", "调整 SMB 客户端与服务端的签名要求。", "新版 Windows 无法连接旧版打印主机或 NAS。")
+        '17' = @("启用 SMB2 / SMB3", "确保现代 SMB 协议可用。", "检查局域网文件和打印共享的协议配置。")
+        '18' = @("调整网络提供程序顺序", "优先使用 LanmanWorkstation。", "建立共享连接时等待时间过长。")
+        '19' = @("禁用 IPv6 协议栈", "调整 IPv6 注册表配置和网络适配器绑定。", "需要排查纯 IPv4 局域网中的协议冲突。")
+        '20' = @("启用 mDNS 和 LLMNR", "启用多播 DNS 和本地链路名称解析。", "已知主机名却无法发现打印机。")
+        '21' = @("开放 WSD 防火墙端口", "配置 WSD 发现所需的 UDP 3702 防火墙规则。", "WSD 设备发现受阻。")
+        '22' = @("启用 IPP 和 Mopria 支持", "初始化现代网络打印所需的 Windows 功能。", "连接通过 IPP 提供服务的打印机。")
+        '23' = @("处理 Hyper-V / WSL 虚拟适配器冲突", "调整虚拟适配器的网络优先级或共享绑定。", "启用虚拟网络后找不到局域网打印机。")
+        '24' = @("安装 LPR / LPD 支持", "启用 Windows 的 LPR 端口监视器和 LPD 打印服务。", "连接传统 LPR 打印队列。")
+        '25' = @("查找目标主机的共享打印机", "扫描指定电脑并显示共享打印机列表。", "需要确认打印机的实际共享名称。")
+        '26' = @("将 WSD 端口转换为标准 TCP/IP", "为选定打印机更换标准 TCP/IP 端口。", "WSD 发现不稳定，打印机经常脱机。")
+        '27' = @("清理残留网络连接", "重启相关服务并清理停滞的 SMB / RPC 会话。", "地址变更或断开 VPN 后无法连接。")
+        '28' = @("维护专用网络配置", "将网络设为专用，并配置计划任务检查网络类别。", "重启后网络配置经常恢复为公用。")
+        '29' = @("手动添加标准 TCP/IP 端口", "使用指定的 IP 地址创建打印机端口。", "通过固定 IP 连接打印机。")
+        '30' = @("启用 WSD 打印机发现", "启动 fdPHost、FDResPub 和 SSDPSRV 等服务。", "搜索不到支持 WSD 的打印机。")
+        '31' = @("重置打印后台处理服务和队列", "停止服务、清理卡住的打印文件，然后重新启动服务。", "打印作业一直停滞。")
+        '32' = @("检查 RPC 和 DCOM 服务", "检查 RpcSs 和 DcomLaunch 的启动状态。", "系统报告 RPC 服务器不可用。")
+        '33' = @("重启远程打印后台处理服务", "通过远程管理接口重启目标电脑的打印服务。", "打印服务器上的服务停止响应。")
+        '34' = @("配置打印后台处理服务故障恢复", "通知 Windows 服务控制管理器在服务失败时重新启动服务。", "打印服务偶尔意外退出。")
+        '35' = @("清理残留的打印服务依赖项", "将服务依赖项恢复为 RPCSS 和 HTTP。", "依赖项异常导致打印后台处理服务无法启动。")
+        '36' = @("安装打印服务监控任务", "注册每 5 分钟检查打印后台处理服务的计划任务。", "需要监控打印服务器上的服务可用性。")
+        '37' = @("强制清理损坏的打印队列文件", "停止打印相关进程并清除被锁定的 .shd 和 .spl 文件。", "无法通过正常方式取消作业。")
+        '38' = @("从注册表重置打印服务依赖项", "重置 HKLM 下的 DependOnService 值。", "重新启动电脑后打印后台处理服务仍然无法运行。")
+        '39' = @("打开打印服务器属性", "打开 Windows 图形界面以管理打印机驱动程序。", "查看、添加或删除已安装的驱动程序。")
+        '40' = @("禁用打印驱动程序隔离", "调整 IsolationPolicy，使驱动程序在主服务进程中运行。", "排查第三方驱动程序隔离导致的故障。")
+        '41' = @("修复通用 V4 打印类驱动程序", "检查并修复 V4 打印类驱动程序组件。", "V4 打印机突然无法打印或输出乱码。")
+        '42' = @("切换 PCL / PostScript 驱动模式", "更换打印机使用的页面描述语言模式。", "打印机输出乱码或持续吐纸。")
+        '43' = @("清理残留及损坏的驱动程序", "使用 pnputil 检查并清理不再使用的打印驱动程序包。", "旧驱动程序残留导致新版安装失败。")
+        '44' = @("结束锁定驱动程序的进程", "强制结束 PrintIsolationHost、splwow64 等打印相关进程。", "卸载时提示驱动程序正在使用。")
+        '45' = @("移除残留和重复的 USB 打印机", "检查重复的打印机名称和失效 USB 端口。", "连接到另一 USB 端口后出现多份相同打印机。")
+        '46' = @("强制卸载有故障的打印机", "通过 Windows 打印管理接口移除指定的打印机。", "无法通过设置或控制面板移除打印机。")
+        '47' = @("修复 Windows 和 Edge 应用打印（UWP）", "修复现代打印组件并调整所需的环回权限。", "桌面应用能打印，但 Edge 或 UWP 应用不能。")
+        '48' = @("重新安装 Windows 虚拟打印机", "重新启用 Microsoft Print to PDF 和 XPS 打印功能。", "打印机列表缺少内置虚拟打印机。")
+        '49' = @("修复浏览器打印对话框", "清理打印对话框缓存并检查浏览器沙盒相关设置。", "Chrome 或 Edge 打印对话框卡住。")
+        '50' = @("锁定默认打印机", "关闭 Windows 自动管理默认打印机的设置。", "系统自动更换默认打印机。")
+        '51' = @("通过注册表设置默认打印机", "在当前用户的打印设置中指定默认打印机。", "通过系统设置指定默认打印机失败。")
+        '52' = @("修复远程桌面打印机重定向", "调整 RDP 打印机重定向设置。", "远程桌面会话中看不到本地打印机。")
+        '53' = @("清理打印机共享名称", "替换共享名称中的空格或无效字符。", "共享名称引起客户端连接失败。")
+        '54' = @("调整 LSA 保护", "调整 LSA 注册表中的 RunAsPPL 设置。", "排查旧版打印共享的身份验证兼容性。")
+        '55' = @("调整智能应用控制（SAC）", "调整驱动程序安装相关的 Windows 应用控制策略。", "Windows 11 阻止安装第三方打印驱动程序。")
+        '56' = @("调整指向和打印策略", "调整共享打印驱动程序下载和安装的提权限制。", "从主机获取驱动程序时提示拒绝访问。")
+        '57' = @("调整 UAC 管理员网络令牌筛选", "调整 LocalAccountTokenFilterPolicy。", "工作组中的远程打印管理受 UAC 筛选限制。")
+        '58' = @("调整 NTLMv2 身份验证响应", "设置 LmCompatibilityLevel。", "不同 Windows 版本或 NAS 间的共享验证失败。")
+        '59' = @("管理 Windows 受保护打印模式（WPP）", "管理 Windows 11 的受保护打印模式。", "需要使用受保护打印不支持的旧版驱动程序。")
+        '60' = @("保存打印机凭据", "在 Windows 凭据管理器中保存目标电脑的用户名和密码。", "连接共享打印机时经常要求重新登录。")
+        '61' = @("清理旧打印机凭据", "从 Windows 凭据管理器中移除指定主机的凭据。", "主机密码已更改，但客户端仍使用旧密码。")
+        '62' = @("调整 Credential Guard 的 NTLM 限制", "调整 LsaCfgFlags。", "排查 Credential Guard 与旧版打印身份验证的兼容性。")
+        '63' = @("为所有用户配置打印机凭据", "为此电脑上的各个用户配置目标打印主机的登录凭据。", "多个本地账户共用一台需要验证的打印机。")
+        '64' = @("备份打印机和网络注册表", "将相关注册表分支导出到 C:\WindowsPrinterSharingFixBackup。", "执行修复前备份当前设置。")
+        '65' = @("从备份恢复注册表", "重新导入先前保存的 .reg 文件。", "修复后需要还原之前的配置。")
+        '66' = @("创建系统还原点", "尝试创建 Windows 系统还原点。", "在对系统进行较大更改前准备恢复途径。")
+        '67' = @("扫描并修复系统文件（SFC 和 DISM）", "运行 sfc /scannow 和 DISM RestoreHealth。", "怀疑 Windows 系统文件损坏。")
+        '68' = @("重启后台智能传输服务（BITS）", "检查并重启文件传输服务。", "打印机驱动程序自动下载失败。")
+        '69' = @("管理 Windows 更新和补丁", "管理更新暂停、补丁卸载和打印设置维护选项。", "Windows 更新后打印共享配置发生变化。")
+        '70' = @("运行 Windows 自带的打印机疑难解答", "打开 Windows 打印诊断工具（msdt）。", "希望先进行系统自带的诊断。")
+        '71' = @("强制打印机联机", "将打印机的 WorkOffline 状态设为 false。", "连接正常但打印机仍显示脱机。")
+        '72' = @("打开 Windows 服务控制台", "打开 services.msc。", "查看打印后台处理、RPC 或 Workstation 服务状态。")
+        '73' = @("检测 Windows 版本和架构", "显示操作系统版本、内部版本号和系统架构。", "判断修复模块是否适用于当前 Windows。")
+        '74' = @("测试网络及打印端口", "测试 Ping 及 RPC 135、SMB 445 端口的连通性。", "判断是否可以通过网络访问打印主机。")
+        '75' = @("打开修复日志", "在记事本中查看工具的执行日志。", "查看此前运行的详细结果。")
+        '76' = @("检查最近 20 条打印服务错误", "读取 Windows 系统事件日志中的近期打印错误。", "根据日志事件定位打印故障。")
+        '77' = @("快速系统诊断", "检查打印服务、SMB、防火墙和网络状态。", "修复前了解系统基本情况。")
+        '78' = @("分析最近的打印服务错误", "查看最近的 5 条打印服务错误并显示排查建议。", "打印失败时界面没有显示错误代码。")
+        '79' = @("生成 HTML 诊断报告", "将系统信息和修复日志写入 HTML 文件。", "保存诊断结果以便查阅或交接。")
+        '80' = @("检测域策略或 GPO 干预", "检查注册表和 gpresult，查找覆盖本地设置的策略。", "修复在策略刷新或重启后失效。")
+        '81' = @("备份或迁移打印机（PrintBRM）", "通过 PrintBrm.exe 导出或还原打印机配置。", "将打印机配置迁移到另一台电脑。")
+        '82' = @("开启 SMB 来宾访问", "调整 SMB 工作站的来宾验证与匿名访问配置。", "需要排查可信局域网中的来宾打印。")
+        '83' = @("运行新版 Windows 11 深度修复", "针对新版 Windows 11 调整打印所涉及的 RPC、SMB 和驱动程序策略。", "Windows 11 24H2 / 25H2 / 26H2 或 ARM64 设备连接失败。")
+        '84' = @("运行 50 项自动修复（ALLFIX）", "依次执行注册表、RPC、SMB、防火墙和打印服务相关修复。", "需要处理多项共享打印问题时。")
+        '85' = @("运行静默 ALLFIX 并重启", "自动运行 ALLFIX，完成后重启电脑。", "已安排停机的无人值守场景。")
+        '86' = @("将本地端口映射到 UNC 共享", "创建指向 \\SERVER\PRINTER 等共享路径的本地端口。", "常规连接失败或出现 0x00000709 / 0x00000006。")
+        '87' = @("移除本地 UNC 端口映射", "删除先前通过模块 86 创建的端口。", "清理已失效或输入有误的 UNC 端口。")
+        '88' = @("重新启动电脑", "立即启动系统重启流程。", "修复完成后应用需要重启的更改。")
+        '89' = @("退出工具", "结束当前会话。", "已完成所需操作。")
+        '90' = @("移除打印后台处理服务监控任务", "删除 SpoolerWatchdog 计划任务。", "不再需要定期检查打印服务。")
+    }
+
+    $helpData = switch ($script:lang) {
+        "ZH-CN" { $helpDataZH }
+        "EN" { $helpDataEN }
+        default { $helpDataID }
+    }
 
     if ($Topic -eq "" -or $Topic.ToLower() -eq "menu" -or $Topic.ToLower() -eq "help") {
         Clear-Host
         Write-Host ""
         Write-Host "  ======================================================================================" -ForegroundColor Cyan
-        if ($isEN) {
-            Write-Host "      USER GUIDE: Windows Printer Sharing Fix - @KHAIRUDINFAHMI" -ForegroundColor Green
-            Write-Host "  ======================================================================================" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host "  HOW TO USE THIS UTILITY:" -ForegroundColor Yellow
-            Write-Host "    - Choose a category number (1 - 9) to open targeted repair submenus."
-            Write-Host "    - You can also type classic module codes directly (e.g. '84', '83', '64', '86')."
-            Write-Host "    - Type 'L' at any time to switch language between Indonesian and English."
-            Write-Host "    - Type '?' to view this guide at any time."
-            Write-Host "    - Type '? <number>' (e.g. '? 84' or '? 86') to view details of any module."
-            Write-Host "    - Type '? all' to open complete HTML documentation in your default browser."
-            Write-Host ""
-            Write-Host "  RECOMMENDED STEPS FOR OFFICE WORKSTATIONS (Standard Flow):" -ForegroundColor Yellow
-            Write-Host "    1. Run Backup Registry [Menu 8 -> 1 or type 64] (Highly Recommended)" -ForegroundColor White
-            Write-Host "    2. Run ALLFIX [Menu 1 -> 1 or type 84] (Applies 50 automated fixes)" -ForegroundColor White
-            Write-Host "    3. Restart your computer [Menu 0 or type 88]" -ForegroundColor White
-            Write-Host "    4. Connect to your shared network printer again." -ForegroundColor White
-            Write-Host ""
-            Write-Host "  STEPS FOR MODERN WINDOWS 11 24H2 / 25H2 / 26H2+ (Build 26000 and above):" -ForegroundColor Yellow
-            Write-Host "    1. Run Backup Registry [Menu 8 -> 1 or type 64]" -ForegroundColor White
-            Write-Host "    2. Run Win 11 Solution [Menu 1 -> 2 or type 83]" -ForegroundColor White
-            Write-Host "    3. Restart your computer." -ForegroundColor White
-            Write-Host ""
-            Write-Host "  QUICK TROUBLESHOOTING CHEATSHEET:" -ForegroundColor Yellow
-            Write-Host "    - Continuously asking for password? -> Run Menu 3 -> 2 (or type 12 & 82)" -ForegroundColor White
-            Write-Host "    - 'Access Denied' error message?     -> Save Credentials via Menu 6 -> 1 (type 60)" -ForegroundColor White
-            Write-Host "    - 'Check Printer Name' / Error 0x709? -> Map Local Port UNC via Menu 7 -> 1 (type 86)" -ForegroundColor White
-            Write-Host "    - Printer stuck in offline status?   -> Force Online via Menu 8 -> 10 (type 71)" -ForegroundColor White
-            Write-Host "    - Computer not visible in Network?   -> Run Menu 3 -> 1 & Menu 3 -> 5" -ForegroundColor White
-            Write-Host "    - Want to restore previous settings? -> Run Registry Rollback via Menu 8 -> 2 (type 65)" -ForegroundColor White
-            Write-Host ""
-        } else {
-            Write-Host "      PANDUAN PENGGUNAAN: Windows Printer Sharing Fix - @KHAIRUDINFAHMI" -ForegroundColor Green
-            Write-Host "  ======================================================================================" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host "  CARA MENGGUNAKAN APLIKASI:" -ForegroundColor Yellow
-            Write-Host "    - Pilih nomor kategori (1 - 9) untuk membuka submenu perbaikan terarah."
-            Write-Host "    - Anda juga bisa langsung mengetik kode modul klasik (misal: '84', '83', '64', '86')."
-            Write-Host "    - Ketik 'L' kapan saja untuk berganti bahasa antara Indonesia dan Inggris."
-            Write-Host "    - Ketik '?' untuk melihat panduan ini kapan saja."
-            Write-Host "    - Ketik '? <nomor>' (contoh: '? 84' atau '? 86') untuk melihat fungsi modul tersebut."
-            Write-Host "    - Ketik '? all' untuk membuka dokumentasi lengkap dalam format HTML di browser."
-            Write-Host ""
-            Write-Host "  LANGKAH REKOMENDASI UNTUK PENGGUNA KANTOR (Solusi Standar):" -ForegroundColor Yellow
-            Write-Host "    1. Jalankan Cadangkan Registri [Menu 8 -> 1 atau ketik 64] (Sangat Disarankan)" -ForegroundColor White
-            Write-Host "    2. Jalankan ALLFIX [Menu 1 -> 1 atau ketik 84] (Menjalankan 50 perbaikan otomatis)" -ForegroundColor White
-            Write-Host "    3. Restart komputer Anda [Menu 0 atau ketik 88]" -ForegroundColor White
-            Write-Host "    4. Coba sambungkan kembali printer di jaringan." -ForegroundColor White
-            Write-Host ""
-            Write-Host "  LANGKAH UNTUK WINDOWS 11 24H2 / 25H2 / 26H2+ (Build 26000 ke atas):" -ForegroundColor Yellow
-            Write-Host "    1. Jalankan Cadangkan Registri [Menu 8 -> 1 atau ketik 64]" -ForegroundColor White
-            Write-Host "    2. Jalankan Solusi Khusus Windows 11 [Menu 1 -> 2 atau ketik 83]" -ForegroundColor White
-            Write-Host "    3. Restart komputer Anda." -ForegroundColor White
-            Write-Host ""
-            Write-Host "  PANDUAN CEPAT BERDASARKAN KELUHAN:" -ForegroundColor Yellow
-            Write-Host "    - Selalu minta password padahal tanpa password? -> Jalankan Menu 3 -> 2 (atau ketik 12 & 82)" -ForegroundColor White
-            Write-Host "    - Muncul error 'Access Denied' / Akses Ditolak?  -> Simpan Kredensial via Menu 6 -> 1 (ketik 60)" -ForegroundColor White
-            Write-Host "    - Muncul error 'Check Printer Name' / 0x709?    -> Gunakan Pemetaan Port UNC via Menu 7 -> 1 (ketik 86)" -ForegroundColor White
-            Write-Host "    - Printer offline terus padahal kabel menyala?  -> Paksa Online via Menu 8 -> 10 (ketik 71)" -ForegroundColor White
-            Write-Host "    - Komputer printer tidak muncul di Network?     -> Jalankan Menu 3 -> 1 & Menu 3 -> 5" -ForegroundColor White
-            Write-Host "    - Ingin mengembalikan setelan seperti semula?   -> Jalankan Rollback via Menu 8 -> 2 (ketik 65)" -ForegroundColor White
-            Write-Host ""
-        }
+        Write-Host (Get-AppText "      USER GUIDE: Windows Printer Sharing Fix - @KHAIRUDINFAHMI" "      PANDUAN PENGGUNAAN: Windows Printer Sharing Fix - @KHAIRUDINFAHMI" "      使用指南：Windows 打印机共享修复工具 - @KHAIRUDINFAHMI") -ForegroundColor Green
+        Write-Host "  ======================================================================================" -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host (Get-AppText "  HOW TO USE THIS UTILITY:" "  CARA MENGGUNAKAN APLIKASI:" "  如何使用：") -ForegroundColor Yellow
+        Write-Host (Get-AppText "    - Choose a category number (1 - 9) to open targeted repair submenus." "    - Pilih nomor kategori (1 - 9) untuk membuka submenu perbaikan terarah." "    - 输入类别编号（1–9）打开相应的修复子菜单。")
+        Write-Host (Get-AppText "    - You can also type classic module codes directly (e.g. '84', '83', '64', '86')." "    - Anda juga bisa langsung mengetik kode modul klasik (misal: '84', '83', '64', '86')." "    - 也可直接输入模块编号，例如 84、83、64 或 86。")
+        Write-Host (Get-AppText "    - Type 'L' at any time to switch language between English, Bahasa Indonesia, and Simplified Chinese." "    - Ketik 'L' kapan saja untuk berganti bahasa antara English, Bahasa Indonesia, dan Mandarin Sederhana." "    - 输入 L，在 English、Bahasa Indonesia 和简体中文间切换。")
+        Write-Host (Get-AppText "    - Type '?' to view this guide at any time." "    - Ketik '?' untuk melihat panduan ini kapan saja." "    - 输入 ? 查看本指南。")
+        Write-Host (Get-AppText "    - Type '? <number>' (e.g. '? 84' or '? 86') to view details of any module." "    - Ketik '? <nomor>' (contoh: '? 84' atau '? 86') untuk melihat fungsi modul tersebut." "    - 输入 ? <编号>（如 ? 84 或 ? 86）查看模块详情。")
+        Write-Host (Get-AppText "    - Type '? all' to open complete HTML documentation in your default browser." "    - Ketik '? all' untuk membuka dokumentasi lengkap dalam format HTML di browser." "    - 输入 ? all，在默认浏览器中打开 HTML 文档。")
+        Write-Host ""
+        Write-Host (Get-AppText "  RECOMMENDED STEPS FOR OFFICE WORKSTATIONS (Standard Flow):" "  LANGKAH REKOMENDASI UNTUK PENGGUNA KANTOR (Solusi Standar):" "  办公电脑常规修复流程：") -ForegroundColor Yellow
+        Write-Host (Get-AppText "    1. Run Backup Registry [Menu 8 -> 1 or type 64] (Highly Recommended)" "    1. Jalankan Cadangkan Registri [Menu 8 -> 1 atau ketik 64] (Sangat Disarankan)" "    1. 备份注册表 [菜单 8 -> 1 或输入 64]（建议先执行）") -ForegroundColor White
+        Write-Host (Get-AppText "    2. Run ALLFIX [Menu 1 -> 1 or type 84] (Applies 50 automated fixes)" "    2. Jalankan ALLFIX [Menu 1 -> 1 atau ketik 84] (Menjalankan 50 perbaikan otomatis)" "    2. 运行 ALLFIX [菜单 1 -> 1 或输入 84]（执行 50 项自动修复）") -ForegroundColor White
+        Write-Host (Get-AppText "    3. Restart your computer [Menu 0 or type 88]" "    3. Restart komputer Anda [Menu 0 atau ketik 88]" "    3. 重新启动电脑（输入 88）。") -ForegroundColor White
+        Write-Host (Get-AppText "    4. Connect to your shared network printer again." "    4. Coba sambungkan kembali printer di jaringan." "    4. 重新连接网络共享打印机。") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  STEPS FOR MODERN WINDOWS 11 24H2 / 25H2 / 26H2+ (Build 26000 and above):" "  LANGKAH UNTUK WINDOWS 11 24H2 / 25H2 / 26H2+ (Build 26000 ke atas):" "  Windows 11 24H2 / 25H2 / 26H2 及更新版本（内部版本 26000 及以上）：") -ForegroundColor Yellow
+        Write-Host (Get-AppText "    1. Run Backup Registry [Menu 8 -> 1 or type 64]" "    1. Jalankan Cadangkan Registri [Menu 8 -> 1 atau ketik 64]" "    1. 备份注册表 [菜单 8 -> 1 或输入 64]。") -ForegroundColor White
+        Write-Host (Get-AppText "    2. Run Win 11 Solution [Menu 1 -> 2 or type 83]" "    2. Jalankan Solusi Khusus Windows 11 [Menu 1 -> 2 atau ketik 83]" "    2. 运行 Windows 11 深度修复 [菜单 1 -> 2 或输入 83]。") -ForegroundColor White
+        Write-Host (Get-AppText "    3. Restart your computer." "    3. Restart komputer Anda." "    3. 重新启动电脑。") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  QUICK TROUBLESHOOTING CHEATSHEET:" "  PANDUAN CEPAT BERDASARKAN KELUHAN:" "  常见故障速查：") -ForegroundColor Yellow
+        Write-Host (Get-AppText "    - Continuously asking for password? -> Run Menu 3 -> 2 (or type 12 & 82)" "    - Selalu minta password padahal tanpa password? -> Jalankan Menu 3 -> 2 (atau ketik 12 & 82)" "    - 反复要求输入密码？使用菜单 3 -> 2（或运行模块 12 和 82）。") -ForegroundColor White
+        Write-Host (Get-AppText "    - 'Access Denied' error message?     -> Save Credentials via Menu 6 -> 1 (type 60)" "    - Muncul error 'Access Denied' / Akses Ditolak?  -> Simpan Kredensial via Menu 6 -> 1 (ketik 60)" "    - 提示「拒绝访问」？使用菜单 6 -> 1 保存凭据（或输入 60）。") -ForegroundColor White
+        Write-Host (Get-AppText "    - 'Check Printer Name' / Error 0x709? -> Map Local Port UNC via Menu 7 -> 1 (type 86)" "    - Muncul error 'Check Printer Name' / 0x709?    -> Gunakan Pemetaan Port UNC via Menu 7 -> 1 (ketik 86)" "    - 提示「检查打印机名称」或 0x709？使用菜单 7 -> 1 映射 UNC 端口（或输入 86）。") -ForegroundColor White
+        Write-Host (Get-AppText "    - Printer stuck in offline status?   -> Force Online via Menu 8 -> 10 (type 71)" "    - Printer offline terus padahal kabel menyala?  -> Paksa Online via Menu 8 -> 10 (ketik 71)" "    - 打印机一直显示脱机？使用菜单 8 -> 10 强制联机（或输入 71）。") -ForegroundColor White
+        Write-Host (Get-AppText "    - Computer not visible in Network?   -> Run Menu 3 -> 1 & Menu 3 -> 5" "    - Komputer printer tidak muncul di Network?     -> Jalankan Menu 3 -> 1 & Menu 3 -> 5" "    - 在网络中找不到电脑？使用菜单 3 -> 1 和菜单 3 -> 5。") -ForegroundColor White
+        Write-Host (Get-AppText "    - Want to restore previous settings? -> Run Registry Rollback via Menu 8 -> 2 (type 65)" "    - Ingin mengembalikan setelan seperti semula?   -> Jalankan Rollback via Menu 8 -> 2 (ketik 65)" "    - 需要还原设置？使用菜单 8 -> 2 回滚注册表（或输入 65）。") -ForegroundColor White
+        Write-Host ""
         Write-Host "  ======================================================================================" -ForegroundColor Cyan
     }
     elseif ($Topic.ToLower() -eq "all") {
+        if ($script:lang -eq "ZH-CN") {
+            $docDir = if ($script:isExe) {
+                Split-Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Parent
+            } elseif ($PSScriptRoot) {
+                $PSScriptRoot
+            } else {
+                (Get-Location).Path
+            }
+            $docName = "documentation.zh-CN.html"
+            $docPaths = @(
+                (Join-Path $docDir $docName)
+                (Join-Path $docDir "docs\$docName")
+            )
+            $parentDir = Split-Path $docDir -Parent
+            if ($parentDir) { $docPaths += Join-Path $parentDir "docs\$docName" }
+            foreach ($path in $docPaths) {
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    Write-Host "  [*] 正在浏览器中打开中文 HTML 手册……" -ForegroundColor Cyan
+                    Start-Process $path
+                    return
+                }
+            }
+            Write-Host "  [i] 未找到离线中文手册，将打开可用的英文文档。" -ForegroundColor Yellow
+        }
+
         $docPath = $null
         try {
             $exeDir = Split-Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -Parent
@@ -4866,7 +4921,7 @@ function Show-Help {
                 else {
                     $tempDir = Split-Path $tempDoc -Parent
                     if (-not (Test-Path $tempDir)) { New-Item -ItemType Directory -Path $tempDir -Force | Out-Null }
-                    Write-Host $(if ($isEN) { "  [*] Downloading documentation from GitHub..." } else { "  [*] Mengunduh file dokumentasi dari GitHub..." }) -ForegroundColor Cyan
+                    Write-Host (Get-AppText "  [*] Downloading documentation from GitHub..." "  [*] Mengunduh file dokumentasi dari GitHub..." "  [*] 正在从 GitHub 下载文档……") -ForegroundColor Cyan
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
                     $docUrl = "https://raw.githubusercontent.com/khairudinfahmi/WindowsPrinterSharingFix/main/docs/documentation.html"
                     Invoke-WebRequest -Uri $docUrl -OutFile $tempDoc -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
@@ -4879,12 +4934,12 @@ function Show-Help {
         }
 
         if ($docPath -and (Test-Path $docPath)) {
-            Write-Host $(if ($isEN) { "  [*] Opening HTML documentation in browser..." } else { "  [*] Membuka dokumentasi lengkap HTML di browser..." }) -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Opening HTML documentation in browser..." "  [*] Membuka dokumentasi lengkap HTML di browser..." "  [*] 正在浏览器中打开 HTML 文档……") -ForegroundColor Cyan
             $fileUrl = "file:///" + $docPath.Replace("\", "/") + "?all"
             Start-Process $fileUrl
         }
         else {
-            Write-Host $(if ($isEN) { "  [*] Opening online documentation on GitHub..." } else { "  [*] Membuka dokumentasi online di GitHub..." }) -ForegroundColor Cyan
+            Write-Host (Get-AppText "  [*] Opening online documentation on GitHub..." "  [*] Membuka dokumentasi online di GitHub..." "  [*] 正在 GitHub 上打开在线文档……") -ForegroundColor Cyan
             Start-Process "https://github.com/khairudinfahmi/WindowsPrinterSharingFix#readme"
         }
     }
@@ -4894,21 +4949,21 @@ function Show-Help {
             $h = $helpData[$num]
             Write-Host ""
             Write-Host "  ======================================================================================" -ForegroundColor Cyan
-            Write-Host $(if ($isEN) { "      MODULE INFORMATION [$Topic]" } else { "      INFORMASI MODUL [$Topic]" }) -ForegroundColor Green
+            Write-Host (Get-AppText "      MODULE INFORMATION [$Topic]" "      INFORMASI MODUL [$Topic]" "      模块信息 [$Topic]") -ForegroundColor Green
             Write-Host "  ======================================================================================" -ForegroundColor Cyan
             Write-Host ""
-            Write-Host $(if ($isEN) { "  MODULE NAME : $($h[0])" } else { "  NAMA MODUL : $($h[0])" }) -ForegroundColor Yellow
+            Write-Host (Get-AppText "  MODULE NAME : $($h[0])" "  NAMA MODUL : $($h[0])" "  模块名称：$($h[0])") -ForegroundColor Yellow
             Write-Host ""
-            Write-Host $(if ($isEN) { "  FUNCTION    : $($h[1])" } else { "  FUNGSI     : $($h[1])" }) -ForegroundColor White
+            Write-Host (Get-AppText "  FUNCTION    : $($h[1])" "  FUNGSI     : $($h[1])" "  功能说明：$($h[1])") -ForegroundColor White
             Write-Host ""
             if ($h[2] -ne "") {
-                Write-Host $(if ($isEN) { "  USAGE       : $($h[2])" } else { "  PENGGUNAAN : $($h[2])" }) -ForegroundColor Cyan
+                Write-Host (Get-AppText "  USAGE       : $($h[2])" "  PENGGUNAAN : $($h[2])" "  适用场景：$($h[2])") -ForegroundColor Cyan
             }
             Write-Host ""
             Write-Host "  ======================================================================================" -ForegroundColor Cyan
         }
         else {
-            Write-Host $(if ($isEN) { "  [-] Module number '$Topic' not found. Enter a number between 1 and 90." } else { "  [-] Nomor modul '$Topic' tidak ditemukan. Masukkan angka 1-90." }) -ForegroundColor Red
+            Write-Host (Get-AppText "  [-] Module number '$Topic' not found. Enter a number between 1 and 90." "  [-] Nomor modul '$Topic' tidak ditemukan. Masukkan angka 1-90." "  [-] 未找到模块「$Topic」。请输入 1 到 90 之间的编号。") -ForegroundColor Red
         }
     }
 }
@@ -4920,8 +4975,8 @@ function Invoke-SystemReboot {
         try {
             & shutdown.exe /r /t 0 /f > $null 2>&1
         } catch {
-            Write-Log "Failed to trigger automatic reboot: $($_.Exception.Message)" -Type "WARNING"
-            Write-Host "  [-] Please reboot your computer manually." -ForegroundColor Yellow
+            Write-Log (Get-AppText "Failed to trigger automatic reboot: $($_.Exception.Message)" -Zh "无法触发自动重启：$($_.Exception.Message)") -Type "WARNING"
+            Write-Host (Get-AppText "  [-] Please reboot your computer manually." -Zh "  [-] 请手动重新启动电脑。") -ForegroundColor Yellow
         }
     }
 }
@@ -4945,93 +5000,49 @@ function Show-Header {
 
     $line = "=" * 86
     Write-Host $line -ForegroundColor Cyan
-    if ($script:lang -eq "EN") {
-        Write-Host "   WINDOWS PRINTER SHARING FIX  |  Windows Network Printer Repair Tool" -ForegroundColor Green
-        Write-Host "   Version: $script:version$modeTag  |  System: $winName" -ForegroundColor Cyan
-        Write-Host "   Computer: $env:COMPUTERNAME  |  User: $env:USERNAME" -ForegroundColor Gray
-        if ($SubTitle) {
-            Write-Host "   Category: $SubTitle" -ForegroundColor Yellow
-        }
-        Write-Host "   STATUS: " -NoNewline -ForegroundColor Gray
-        if ($health.Spooler) { Write-Host "Spooler [RUNNING] " -ForegroundColor Green -NoNewline } else { Write-Host "Spooler [STOPPED] " -ForegroundColor Red -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.Network) { Write-Host "Network [PRIVATE] " -ForegroundColor Green -NoNewline } else { Write-Host "Network [PUBLIC-FIX] " -ForegroundColor Red -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.SMBSigning) { Write-Host "SMB Signing [OK] " -ForegroundColor Green -NoNewline } else { Write-Host "SMB Signing [STRICT] " -ForegroundColor Yellow -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.PasswordSharing) { Write-Host "Pass Sharing [OFF]" -ForegroundColor Green } else { Write-Host "Pass Sharing [ON-LOGIN]" -ForegroundColor Yellow }
+    Write-Host (Get-AppText "   WINDOWS PRINTER SHARING FIX  |  Windows Network Printer Repair Tool" "   WINDOWS PRINTER SHARING FIX  |  Solusi Berbagi Printer Windows" "   WINDOWS PRINTER SHARING FIX  |  Windows 打印机共享修复工具") -ForegroundColor Green
+    Write-Host (Get-AppText "   Version: $script:version$modeTag  |  System: $winName" "   Versi: $script:version$modeTag  |  Sistem: $winName" "   版本：$script:version$modeTag  |  系统：$winName") -ForegroundColor Cyan
+    Write-Host (Get-AppText "   Computer: $env:COMPUTERNAME  |  User: $env:USERNAME" "   Komputer: $env:COMPUTERNAME  |  Pengguna: $env:USERNAME" "   计算机：$env:COMPUTERNAME  |  用户：$env:USERNAME") -ForegroundColor Gray
+    if ($SubTitle) {
+        Write-Host (Get-AppText "   Category: $SubTitle" "   Kategori: $SubTitle" "   类别：$SubTitle") -ForegroundColor Yellow
     }
-    else {
-        Write-Host "   WINDOWS PRINTER SHARING FIX  |  Solusi Berbagi Printer Windows" -ForegroundColor Green
-        Write-Host "   Versi: $script:version$modeTag  |  Sistem: $winName" -ForegroundColor Cyan
-        Write-Host "   Komputer: $env:COMPUTERNAME  |  Pengguna: $env:USERNAME" -ForegroundColor Gray
-        if ($SubTitle) {
-            Write-Host "   Kategori: $SubTitle" -ForegroundColor Yellow
-        }
-        Write-Host "   STATUS: " -NoNewline -ForegroundColor Gray
-        if ($health.Spooler) { Write-Host "Spooler [AKTIF] " -ForegroundColor Green -NoNewline } else { Write-Host "Spooler [BERHENTI] " -ForegroundColor Red -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.Network) { Write-Host "Jaringan [PRIVATE] " -ForegroundColor Green -NoNewline } else { Write-Host "Jaringan [PUBLIC-FIX] " -ForegroundColor Red -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.SMBSigning) { Write-Host "SMB Signing [SESUAI] " -ForegroundColor Green -NoNewline } else { Write-Host "SMB Signing [STRICT] " -ForegroundColor Yellow -NoNewline }
-        Write-Host "| " -NoNewline -ForegroundColor DarkGray
-        if ($health.PasswordSharing) { Write-Host "Sandi Sharing [OFF]" -ForegroundColor Green } else { Write-Host "Sandi Sharing [ON-LOGIN]" -ForegroundColor Yellow }
-    }
+    Write-Host (Get-AppText "   STATUS: " "   STATUS: " "   状态： ") -NoNewline -ForegroundColor Gray
+    if ($health.Spooler) { Write-Host (Get-AppText "Spooler [RUNNING] " "Spooler [AKTIF] " "打印后台处理 [运行中] ") -ForegroundColor Green -NoNewline } else { Write-Host (Get-AppText "Spooler [STOPPED] " "Spooler [BERHENTI] " "打印后台处理 [已停止] ") -ForegroundColor Red -NoNewline }
+    Write-Host "| " -NoNewline -ForegroundColor DarkGray
+    if ($health.Network) { Write-Host (Get-AppText "Network [PRIVATE] " "Jaringan [PRIVATE] " "网络 [专用] ") -ForegroundColor Green -NoNewline } else { Write-Host (Get-AppText "Network [PUBLIC-FIX] " "Jaringan [PUBLIC-FIX] " "网络 [公用] ") -ForegroundColor Red -NoNewline }
+    Write-Host "| " -NoNewline -ForegroundColor DarkGray
+    if ($health.SMBSigning) { Write-Host (Get-AppText "SMB Signing [OK] " "SMB Signing [SESUAI] " "SMB 签名 [符合预期] ") -ForegroundColor Green -NoNewline } else { Write-Host (Get-AppText "SMB Signing [STRICT] " "SMB Signing [STRICT] " "SMB 签名 [强制] ") -ForegroundColor Yellow -NoNewline }
+    Write-Host "| " -NoNewline -ForegroundColor DarkGray
+    if ($health.PasswordSharing) { Write-Host (Get-AppText "Pass Sharing [OFF]" "Sandi Sharing [OFF]" "密码保护共享 [关闭]") -ForegroundColor Green } else { Write-Host (Get-AppText "Pass Sharing [ON-LOGIN]" "Sandi Sharing [ON-LOGIN]" "密码保护共享 [开启]") -ForegroundColor Yellow }
     Write-Host $line -ForegroundColor Cyan
 }
 
 function Show-Submenu1 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "1. Quick & Automated Solutions (ALLFIX & Modern Win 11)" } else { "1. Solusi Cepat & Otomatis (ALLFIX & Windows 11 Terbaru)" })
+        Show-Header -SubTitle (Get-AppText "1. Quick & Automated Solutions (ALLFIX & Modern Win 11)" "1. Solusi Cepat & Otomatis (ALLFIX & Windows 11 Terbaru)" "1. 快速与自动修复（ALLFIX 和新版 Windows 11）")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] ALLFIX - Run 50 Automated Fixes Simultaneously" -ForegroundColor Green
-            Write-Host "      (Most reliable one-click fix for almost all network printer problems)" -ForegroundColor Gray
-            Write-Host "  [2] Extreme Path for Modern Windows 11 (24H2 / 25H2 / 26H2 & ARM64)" -ForegroundColor Yellow
-            Write-Host "      (Bypasses RPC restrictions, SMB Signing, and new Win 11 security policies)" -ForegroundColor Gray
-            Write-Host "  [3] Optimize Host / Print Server PC (Connected directly to printer)" -ForegroundColor White
-            Write-Host "      (Enforce remote RPC endpoint, Private network, guest sharing, and SCM auto-recovery)" -ForegroundColor Gray
-            Write-Host "  [4] Optimize Client PC (Connecting to shared printer over network)" -ForegroundColor White
-            Write-Host "      (RPC Named Pipes, Point and Print bypass, SMB signing fix, HKCU permissions)" -ForegroundColor Gray
-            Write-Host "  [5] Silent ALLFIX (Automated Fixes + Immediate Reboot)" -ForegroundColor Red
-            Write-Host "      (For technicians/unattended deployment - WARNING: PC reboots immediately!)" -ForegroundColor Gray
-            Write-Host "  [6] Manage Windows Updates & Block Printer-Breaking Patches" -ForegroundColor White
-            Write-Host "      (Pause updates 35 days, uninstall bad patches, prevent setting reverts)" -ForegroundColor Gray
-            Write-Host "  [7] Run ALLFIX in Debug Mode (Verbose Registry & Service Verification)" -ForegroundColor White
-            Write-Host "      (Runs AllFix with live readback checks and unsuppressed error traces)" -ForegroundColor Gray
-            Write-Host "  [8] Simulate ALLFIX in Plan Mode (100% Read-Only Dry-Run Simulation)" -ForegroundColor Cyan
-            Write-Host "      (Inspect what AllFix will change before committing any modifications)" -ForegroundColor Gray
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-8], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] ALLFIX - Jalankan 50 Perbaikan Otomatis Sekaligus" -ForegroundColor Green
-            Write-Host "      (Solusi paling ampuh untuk hampir seluruh masalah sharing printer kantor)" -ForegroundColor Gray
-            Write-Host "  [2] Solusi Khusus Windows 11 Versi Terbaru (24H2 / 25H2 / 26H2 & ARM64)" -ForegroundColor Yellow
-            Write-Host "      (Bypass proteksi RPC, SMB Signing, dan kebijakan baru Windows 11)" -ForegroundColor Gray
-            Write-Host "  [3] Optimasi Komputer Host / Server Printer (PC yang terhubung kabel printer)" -ForegroundColor White
-            Write-Host "      (Izinkan RPC remote spooler, mode Private, akses tamu, dan pemulihan otomatis SCM)" -ForegroundColor Gray
-            Write-Host "  [4] Optimasi Komputer Klien (PC staf yang ingin menyambung ke printer)" -ForegroundColor White
-            Write-Host "      (RPC Named Pipes, bypass Point & Print, nonaktifkan SMB Signing, izin HKCU)" -ForegroundColor Gray
-            Write-Host "  [5] Silent ALLFIX (Perbaikan Otomatis + Langsung Reboot Otomatis)" -ForegroundColor Red
-            Write-Host "      (Cocok untuk teknisi/unattended - PERINGATAN: PC langsung restart!)" -ForegroundColor Gray
-            Write-Host "  [6] Kelola Pembaruan Windows & Blokir Update Perusak Printer" -ForegroundColor White
-            Write-Host "      (Jeda update 35 hari, hapus update bermasalah, atau cegah update reset setting)" -ForegroundColor Gray
-            Write-Host "  [7] Jalankan ALLFIX dalam Mode Debug (Pemeriksaan Detail Registri & Layanan)" -ForegroundColor White
-            Write-Host "      (Menjalankan AllFix dengan readback verification dan pelacakan error lengkap)" -ForegroundColor Gray
-            Write-Host "  [8] Simulasi ALLFIX dalam Mode Plan (100% Read-Only / Dry-Run)" -ForegroundColor Cyan
-            Write-Host "      (Periksa apa saja yang akan diubah oleh AllFix tanpa memodifikasi sistem)" -ForegroundColor Gray
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-8], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] ALLFIX - Run 50 Automated Fixes Simultaneously" "  [1] ALLFIX - Jalankan 50 Perbaikan Otomatis Sekaligus" "  [1] ALLFIX - 运行 50 项自动修复") -ForegroundColor Green
+        Write-Host (Get-AppText "      (Most reliable one-click fix for almost all network printer problems)" "      (Solusi paling ampuh untuk hampir seluruh masalah sharing printer kantor)" "      （一键处理常见网络打印故障）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [2] Extreme Path for Modern Windows 11 (24H2 / 25H2 / 26H2 & ARM64)" "  [2] Solusi Khusus Windows 11 Versi Terbaru (24H2 / 25H2 / 26H2 & ARM64)" "  [2] Windows 11 深度修复（24H2 / 25H2 / 26H2 和 ARM64）") -ForegroundColor Yellow
+        Write-Host (Get-AppText "      (Bypasses RPC restrictions, SMB Signing, and new Win 11 security policies)" "      (Bypass proteksi RPC, SMB Signing, dan kebijakan baru Windows 11)" "      （调整 RPC 限制、SMB 签名及 Windows 11 安全策略）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [3] Optimize Host / Print Server PC (Connected directly to printer)" "  [3] Optimasi Komputer Host / Server Printer (PC yang terhubung kabel printer)" "  [3] 优化主机 / 打印服务器（直接连接打印机的电脑）") -ForegroundColor White
+        Write-Host (Get-AppText "      (Enforce remote RPC endpoint, Private network, guest sharing, and SCM auto-recovery)" "      (Izinkan RPC remote spooler, mode Private, akses tamu, dan pemulihan otomatis SCM)" "      （配置远程 RPC、专用网络、来宾共享和服务故障恢复）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [4] Optimize Client PC (Connecting to shared printer over network)" "  [4] Optimasi Komputer Klien (PC staf yang ingin menyambung ke printer)" "  [4] 优化客户端（通过网络连接共享打印机的电脑）") -ForegroundColor White
+        Write-Host (Get-AppText "      (RPC Named Pipes, Point and Print bypass, SMB signing fix, HKCU permissions)" "      (RPC Named Pipes, bypass Point & Print, nonaktifkan SMB Signing, izin HKCU)" "      （调整 RPC 命名管道、指向和打印、SMB 签名和 HKCU 权限）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [5] Silent ALLFIX (Automated Fixes + Immediate Reboot)" "  [5] Silent ALLFIX (Perbaikan Otomatis + Langsung Reboot Otomatis)" "  [5] 静默 ALLFIX（自动修复并立即重启）") -ForegroundColor Red
+        Write-Host (Get-AppText "      (For technicians/unattended deployment - WARNING: PC reboots immediately!)" "      (Cocok untuk teknisi/unattended - PERINGATAN: PC langsung restart!)" "      （用于无人值守部署。警告：电脑会自动重启！）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [6] Manage Windows Updates & Block Printer-Breaking Patches" "  [6] Kelola Pembaruan Windows & Blokir Update Perusak Printer" "  [6] 管理 Windows 更新及影响打印的补丁") -ForegroundColor White
+        Write-Host (Get-AppText "      (Pause updates 35 days, uninstall bad patches, prevent setting reverts)" "      (Jeda update 35 hari, hapus update bermasalah, atau cegah update reset setting)" "      （暂停更新 35 天、卸载有问题的补丁或防止设置被还原）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [7] Run ALLFIX in Debug Mode (Verbose Registry & Service Verification)" "  [7] Jalankan ALLFIX dalam Mode Debug (Pemeriksaan Detail Registri & Layanan)" "  [7] 在调试模式下运行 ALLFIX（详细验证注册表和服务）") -ForegroundColor White
+        Write-Host (Get-AppText "      (Runs AllFix with live readback checks and unsuppressed error traces)" "      (Menjalankan AllFix dengan readback verification dan pelacakan error lengkap)" "      （写入后读取验证并显示完整错误）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [8] Simulate ALLFIX in Plan Mode (100% Read-Only Dry-Run Simulation)" "  [8] Simulasi ALLFIX dalam Mode Plan (100% Read-Only / Dry-Run)" "  [8] 模拟 ALLFIX（只读预演）") -ForegroundColor Cyan
+        Write-Host (Get-AppText "      (Inspect what AllFix will change before committing any modifications)" "      (Periksa apa saja yang akan diubah oleh AllFix tanpa memodifikasi sistem)" "      （预览将执行的更改）") -ForegroundColor Gray
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-8], L, or B: " "Pilih nomor [1-8], L, atau B: " "请选择 [1-8]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5053,49 +5064,30 @@ function Show-Submenu1 {
             '69' { Manage-WindowsUpdate; Pause-User }
             '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
             '94' { Invoke-PlanMode; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu2 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "2. Fix Specific Error Codes (0x11b, 0x709, 0xbc4, 0x040, etc.)" } else { "2. Perbaikan Kode Error Spesifik (0x11b, 0x709, 0xbc4, 0x040, dll.)" })
+        Show-Header -SubTitle (Get-AppText "2. Fix Specific Error Codes (0x11b, 0x709, 0xbc4, 0x040, etc.)" "2. Perbaikan Kode Error Spesifik (0x11b, 0x709, 0xbc4, 0x040, dll.)" "2. 按错误代码修复（0x11b、0x709、0xbc4、0x040 等）")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Error 0x0000011b - Patch RPC Authentication Block (RpcAuthnLevelPrivacy)" -ForegroundColor White
-            Write-Host "  [2] Error 0x00000709 / 0x00000006 - Network Printer Connection & Invalid Handle (Point and Print / RPC)" -ForegroundColor White
-            Write-Host "  [3] Error 0x00000bc4 - No Printers Were Found (Enforce RPC Named Pipes)" -ForegroundColor White
-            Write-Host "  [4] Error 0x80070035 - Network Path Not Found (Initialize Discovery Services)" -ForegroundColor White
-            Write-Host "  [5] Error 0x000006d1 - Disable Client-Side Rendering (CSR)" -ForegroundColor White
-            Write-Host "  [6] Error 0x80070005 - Access Denied to Spooler Folder (Reset Universal ACL Permissions)" -ForegroundColor White
-            Write-Host "  [7] Error 0x00000040 - Network Name Is No Longer Available (KeepConn & Ports)" -ForegroundColor White
-            Write-Host "  [8] Error 0x00000002 - Driver File Copy Policy Block (CopyFilesPolicy Ingestion)" -ForegroundColor White
-            Write-Host "  [9] Error 0x0000007e - RPC Driver Bitness Mismatch (32-bit & 64-bit Systems)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select error number [1-9], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Error 0x0000011b - Atasi Pemblokiran Otentikasi RPC (RpcAuthnLevelPrivacy)" -ForegroundColor White
-            Write-Host "  [2] Error 0x00000709 / 0x00000006 - Gagal Sambung Printer & Invalid Handle (Point and Print / RPC)" -ForegroundColor White
-            Write-Host "  [3] Error 0x00000bc4 - Printer Jaringan Tidak Ditemukan (No Printers Found)" -ForegroundColor White
-            Write-Host "  [4] Error 0x80070035 - Jalur Jaringan Tidak Ditemukan (Nyalakan Servis Jaringan)" -ForegroundColor White
-            Write-Host "  [5] Error 0x000006d1 - Matikan Client-Side Rendering (CSR)" -ForegroundColor White
-            Write-Host "  [6] Error 0x80070005 - Akses Ditolak ke Folder Spooler (Reset Izin ACL Universal)" -ForegroundColor White
-            Write-Host "  [7] Error 0x00000040 - Nama Jaringan Tidak Tersedia Lagi (KeepConn & NetBIOS)" -ForegroundColor White
-            Write-Host "  [8] Error 0x00000002 - Gagal Menyalin Berkas Driver dari Host (CopyFilesPolicy)" -ForegroundColor White
-            Write-Host "  [9] Error 0x0000007e - Ketidakcocokan Arsitektur Driver 32-bit & 64-bit" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor error [1-9], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Error 0x0000011b - Patch RPC Authentication Block (RpcAuthnLevelPrivacy)" "  [1] Error 0x0000011b - Atasi Pemblokiran Otentikasi RPC (RpcAuthnLevelPrivacy)" "  [1] 0x0000011b - RPC 身份验证受阻（RpcAuthnLevelPrivacy）") -ForegroundColor White
+        Write-Host (Get-AppText "  [2] Error 0x00000709 / 0x00000006 - Network Printer Connection & Invalid Handle (Point and Print / RPC)" "  [2] Error 0x00000709 / 0x00000006 - Gagal Sambung Printer & Invalid Handle (Point and Print / RPC)" "  [2] 0x00000709 / 0x00000006 - 连接失败或句柄无效（指向和打印 / RPC）") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Error 0x00000bc4 - No Printers Were Found (Enforce RPC Named Pipes)" "  [3] Error 0x00000bc4 - Printer Jaringan Tidak Ditemukan (No Printers Found)" "  [3] 0x00000bc4 - 找不到打印机（RPC 命名管道）") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Error 0x80070035 - Network Path Not Found (Initialize Discovery Services)" "  [4] Error 0x80070035 - Jalur Jaringan Tidak Ditemukan (Nyalakan Servis Jaringan)" "  [4] 0x80070035 - 找不到网络路径（启动发现服务）") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Error 0x000006d1 - Disable Client-Side Rendering (CSR)" "  [5] Error 0x000006d1 - Matikan Client-Side Rendering (CSR)" "  [5] 0x000006d1 - 禁用客户端呈现（CSR）") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Error 0x80070005 - Access Denied to Spooler Folder (Reset Universal ACL Permissions)" "  [6] Error 0x80070005 - Akses Ditolak ke Folder Spooler (Reset Izin ACL Universal)" "  [6] 0x80070005 - 打印后台处理目录拒绝访问（重置 ACL）") -ForegroundColor White
+        Write-Host (Get-AppText "  [7] Error 0x00000040 - Network Name Is No Longer Available (KeepConn & Ports)" "  [7] Error 0x00000040 - Nama Jaringan Tidak Tersedia Lagi (KeepConn & NetBIOS)" "  [7] 0x00000040 - 网络名称不可用（KeepConn 和端口）") -ForegroundColor White
+        Write-Host (Get-AppText "  [8] Error 0x00000002 - Driver File Copy Policy Block (CopyFilesPolicy Ingestion)" "  [8] Error 0x00000002 - Gagal Menyalin Berkas Driver dari Host (CopyFilesPolicy)" "  [8] 0x00000002 - 驱动程序文件复制失败（CopyFilesPolicy）") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Error 0x0000007e - RPC Driver Bitness Mismatch (32-bit & 64-bit Systems)" "  [9] Error 0x0000007e - Ketidakcocokan Arsitektur Driver 32-bit & 64-bit" "  [9] 0x0000007e - RPC 驱动程序位数不匹配（32 位与 64 位）") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select error number [1-9], L, or B: " "Pilih nomor error [1-9], L, atau B: " "请选择错误编号 [1-9]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5112,53 +5104,32 @@ function Show-Submenu2 {
             '7' { Fix-Network0x00000040; Pause-User }
             '8' { Fix-DriverCopy0x00000002; Pause-User }
             '9' { Fix-RpcBitness0x0000007e; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu3 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "3. Network, File & Printer Sharing (SMB) & Firewall" } else { "3. Jaringan, Berbagi (SMB) & Firewall" })
+        Show-Header -SubTitle (Get-AppText "3. Network, File & Printer Sharing (SMB) & Firewall" "3. Jaringan, Berbagi (SMB) & Firewall" "3. 网络、文件和打印机共享（SMB）及防火墙")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Switch Network Profile to Private (Required for printer sharing)" -ForegroundColor White
-            Write-Host "  [2] Open Passwordless Sharing (Guest Access & Anonymous Sharing)" -ForegroundColor Green
-            Write-Host "      (Combines guest permissions and eliminates password-protected sharing)" -ForegroundColor Gray
-            Write-Host "  [3] Disable SMB Signing Requirement (Fix Win 11 connection to Printer/NAS)" -ForegroundColor White
-            Write-Host "  [4] Manage SMB Protocols (Ensure Modern SMB2/SMB3 & SMB 1.0 Settings)" -ForegroundColor White
-            Write-Host "  [5] Open Windows Firewall Rules for File & Printer Sharing (Including WSD Port 3702)" -ForegroundColor White
-            Write-Host "  [6] Enable Automatic Device Discovery (mDNS, LLMNR, and WSD Discovery)" -ForegroundColor White
-            Write-Host "  [7] Set Network Provider Order & Resolve Virtual Hyper-V/WSL Conflicts" -ForegroundColor White
-            Write-Host "  [8] Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)" -ForegroundColor White
-            Write-Host "  [9] Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)" -ForegroundColor White
-            Write-Host "  [10] Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-10], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Ubah Profil Jaringan ke Private (Wajib agar Sharing Printer Aktif)" -ForegroundColor White
-            Write-Host "  [2] Buka Akses Berbagi Tanpa Password (Guest Access & Anonymous Sharing)" -ForegroundColor Green
-            Write-Host "      (Menggabungkan izin akun tamu dan mematikan proteksi password sharing)" -ForegroundColor Gray
-            Write-Host "  [3] Matikan Wajib SMB Signing (Fix Windows 11 Gagal Konek ke Printer/NAS)" -ForegroundColor White
-            Write-Host "  [4] Kelola Protokol SMB (Aktifkan SMB2/SMB3 Modern & Pengaturan SMB 1.0)" -ForegroundColor White
-            Write-Host "  [5] Buka Port Firewall untuk Berbagi Berkas & Printer (Termasuk Port WSD 3702)" -ForegroundColor White
-            Write-Host "  [6] Aktifkan Penemuan Perangkat Otomatis (mDNS, LLMNR, dan WSD Discovery)" -ForegroundColor White
-            Write-Host "  [7] Atur Prioritas Protokol Jaringan & Atasi Konflik Virtual Hyper-V/WSL" -ForegroundColor White
-            Write-Host "  [8] Segarkan Cache Jaringan & DNS (Flush DNS, NetBIOS & Bersihkan Sesi SMB)" -ForegroundColor White
-            Write-Host "  [9] Matikan Protokol IPv6 (Gunakan jika LAN Kantor Murni IPv4)" -ForegroundColor White
-            Write-Host "  [10] Pasang Fondasi Berbagi IPP / Mopria & Protokol Legacy LPR/LPD" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-10], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Switch Network Profile to Private (Required for printer sharing)" "  [1] Ubah Profil Jaringan ke Private (Wajib agar Sharing Printer Aktif)" "  [1] 将网络配置文件设为专用") -ForegroundColor White
+        Write-Host (Get-AppText "  [2] Open Passwordless Sharing (Guest Access & Anonymous Sharing)" "  [2] Buka Akses Berbagi Tanpa Password (Guest Access & Anonymous Sharing)" "  [2] 开启无密码共享（来宾及匿名访问）") -ForegroundColor Green
+        Write-Host (Get-AppText "      (Combines guest permissions and eliminates password-protected sharing)" "      (Menggabungkan izin akun tamu dan mematikan proteksi password sharing)" "      （允许来宾访问并关闭密码保护共享）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [3] Disable SMB Signing Requirement (Fix Win 11 connection to Printer/NAS)" "  [3] Matikan Wajib SMB Signing (Fix Windows 11 Gagal Konek ke Printer/NAS)" "  [3] 取消强制 SMB 签名（处理 Windows 11 连接打印机或 NAS 失败）") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Manage SMB Protocols (Ensure Modern SMB2/SMB3 & SMB 1.0 Settings)" "  [4] Kelola Protokol SMB (Aktifkan SMB2/SMB3 Modern & Pengaturan SMB 1.0)" "  [4] 管理 SMB 协议（SMB2/SMB3 和 SMB 1.0）") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Open Windows Firewall Rules for File & Printer Sharing (Including WSD Port 3702)" "  [5] Buka Port Firewall untuk Berbagi Berkas & Printer (Termasuk Port WSD 3702)" "  [5] 启用文件和打印机共享防火墙规则（含 WSD 3702 端口）") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Enable Automatic Device Discovery (mDNS, LLMNR, and WSD Discovery)" "  [6] Aktifkan Penemuan Perangkat Otomatis (mDNS, LLMNR, dan WSD Discovery)" "  [6] 启用自动设备发现（mDNS、LLMNR 和 WSD）") -ForegroundColor White
+        Write-Host (Get-AppText "  [7] Set Network Provider Order & Resolve Virtual Hyper-V/WSL Conflicts" "  [7] Atur Prioritas Protokol Jaringan & Atasi Konflik Virtual Hyper-V/WSL" "  [7] 调整网络提供程序顺序并处理 Hyper-V/WSL 虚拟网卡冲突") -ForegroundColor White
+        Write-Host (Get-AppText "  [8] Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)" "  [8] Segarkan Cache Jaringan & DNS (Flush DNS, NetBIOS & Bersihkan Sesi SMB)" "  [8] 刷新网络和 DNS 缓存（DNS、NetBIOS 和 SMB 会话）") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)" "  [9] Matikan Protokol IPv6 (Gunakan jika LAN Kantor Murni IPv4)" "  [9] 禁用 IPv6 协议栈（适用于纯 IPv4 局域网）") -ForegroundColor White
+        Write-Host (Get-AppText "  [10] Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols" "  [10] Pasang Fondasi Berbagi IPP / Mopria & Protokol Legacy LPR/LPD" "  [10] 安装 IPP / Mopria 及旧版 LPR/LPD 支持") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-10], L, or B: " "Pilih nomor [1-10], L, atau B: " "请选择 [1-10]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5168,7 +5139,7 @@ function Show-Submenu3 {
         switch ($sub) {
             '1' { Set-NetworkPrivate; Pause-User }
             '2' {
-                Write-Host $(if ($isEN) { "`n  [*] Applying passwordless sharing & guest access permissions..." } else { "`n  [*] Menerapkan akses berbagi tanpa sandi & izin Guest..." }) -ForegroundColor Cyan
+                Write-Host (Get-AppText "`n  [*] Applying passwordless sharing & guest access permissions..." "`n  [*] Menerapkan akses berbagi tanpa sandi & izin Guest..." "`n  [*] 正在配置无密码共享和来宾访问……") -ForegroundColor Cyan
                 Disable-PasswordSharing
                 Enable-SMBGuest
                 Pause-User
@@ -5205,59 +5176,38 @@ function Show-Submenu3 {
                 Manage-LPR
                 Pause-User
             }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu4 {
     do {
-        $isEN = ($script:lang -eq "EN")
         $isWatchdogActive = $false
         try {
             $taskCheck = Get-ScheduledTask -TaskName "SpoolerWatchdog" -ErrorAction SilentlyContinue
             if ($taskCheck -and $taskCheck.State -ne "Disabled") { $isWatchdogActive = $true }
         } catch {}
 
-        Show-Header -SubTitle $(if ($isEN) { "4. Print Spooler Service & Print Queue Maintenance" } else { "4. Layanan Print Spooler & Antrean Cetak" })
+        Show-Header -SubTitle (Get-AppText "4. Print Spooler Service & Print Queue Maintenance" "4. Layanan Print Spooler & Antrean Cetak" "4. 打印后台处理服务和打印队列维护")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Clean Spooler Reset & Purge Jammed Print Queue Files (.spl/.shd)" -ForegroundColor Green
-            Write-Host "      (Stops spooler, removes locked documents, and cleanly restarts service)" -ForegroundColor Gray
-            Write-Host "  [2] Configure Native Spooler Recovery on Crash (Auto-Restart in 2s via SCM)" -ForegroundColor White
-            if ($isWatchdogActive) {
-                Write-Host "  [3] Remove / Disable Spooler Watchdog Scheduled Task [ACTIVE]" -ForegroundColor Yellow
-            } else {
-                Write-Host "  [3] Deploy Spooler Watchdog Scheduled Task (Monitors every 5 minutes)" -ForegroundColor White
-            }
-            Write-Host "  [4] Repair & Reset Spooler Registry Dependencies (RPCSS & HTTP)" -ForegroundColor White
-            Write-Host "  [5] Restart Core System RPC & DCOM Services" -ForegroundColor White
-            Write-Host "  [6] Restart Remote Spooler Service on Target Computer" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-8], L, or B: " -NoNewline -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [1] Clean Spooler Reset & Purge Jammed Print Queue Files (.spl/.shd)" "  [1] Reset Bersih Spooler & Hapus Berkas Antrean Cetak yang Nyangkut" "  [1] 重置打印后台处理服务并清理卡住的打印队列（.spl/.shd）") -ForegroundColor Green
+        Write-Host (Get-AppText "      (Stops spooler, removes locked documents, and cleanly restarts service)" "      (Hentikan spooler, bersihkan antrean .spl/.shd, dan restart layanan)" "      （停止服务，清理作业文件，再重新启动服务）") -ForegroundColor Gray
+        Write-Host (Get-AppText "  [2] Configure Native Spooler Recovery on Crash (Auto-Restart in 2s via SCM)" "  [2] Konfigurasi Pemulihan Otomatis Spooler Saat Crash (Auto-Restart 2s SCM)" "  [2] 配置打印后台处理服务的故障恢复（由 SCM 在 2 秒后重启）") -ForegroundColor White
+        if ($isWatchdogActive) {
+            Write-Host (Get-AppText "  [3] Remove / Disable Spooler Watchdog Scheduled Task [ACTIVE]" "  [3] Hapus / Matikan Tugas Pemantau Spooler (Watchdog) [AKTIF]" "  [3] 移除打印后台处理监控计划任务 [已启用]") -ForegroundColor Yellow
         } else {
-            Write-Host "  [1] Reset Bersih Spooler & Hapus Berkas Antrean Cetak yang Nyangkut" -ForegroundColor Green
-            Write-Host "      (Hentikan spooler, bersihkan antrean .spl/.shd, dan restart layanan)" -ForegroundColor Gray
-            Write-Host "  [2] Konfigurasi Pemulihan Otomatis Spooler Saat Crash (Auto-Restart 2s SCM)" -ForegroundColor White
-            if ($isWatchdogActive) {
-                Write-Host "  [3] Hapus / Matikan Tugas Pemantau Spooler (Watchdog) [AKTIF]" -ForegroundColor Yellow
-            } else {
-                Write-Host "  [3] Pasang Pemantau Spooler Otomatis (Watchdog Cek Tiap 5 Menit)" -ForegroundColor White
-            }
-            Write-Host "  [4] Perbaiki & Reset Dependensi Registri Spooler (RPCSS & HTTP)" -ForegroundColor White
-            Write-Host "  [5] Restart Layanan Sistem RPC & DCOM" -ForegroundColor White
-            Write-Host "  [6] Restart Layanan Spooler di Komputer Jarak Jauh (Remote Spooler)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-8], L, atau B: " -NoNewline -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [3] Deploy Spooler Watchdog Scheduled Task (Monitors every 5 minutes)" "  [3] Pasang Pemantau Spooler Otomatis (Watchdog Cek Tiap 5 Menit)" "  [3] 安装打印后台处理监控计划任务（每 5 分钟检查一次）") -ForegroundColor White
         }
+        Write-Host (Get-AppText "  [4] Repair & Reset Spooler Registry Dependencies (RPCSS & HTTP)" "  [4] Perbaiki & Reset Dependensi Registri Spooler (RPCSS & HTTP)" "  [4] 修复并重置打印后台处理服务依赖项（RPCSS 和 HTTP）") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Restart Core System RPC & DCOM Services" "  [5] Restart Layanan Sistem RPC & DCOM" "  [5] 检查并启动核心 RPC 和 DCOM 服务") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Restart Remote Spooler Service on Target Computer" "  [6] Restart Layanan Spooler di Komputer Jarak Jauh (Remote Spooler)" "  [6] 重启目标电脑的打印后台处理服务") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-8], L, or B: " "Pilih nomor [1-8], L, atau B: " "请选择 [1-8]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5287,53 +5237,32 @@ function Show-Submenu4 {
             }
             '5' { Check-RPC; Pause-User }
             '6' { Remote-SpoolerReset; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu5 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "5. Driver Management & Ghost / USB Printer Cleanup" } else { "5. Pengelolaan Driver & Pembersihan Printer Hantu/USB" })
+        Show-Header -SubTitle (Get-AppText "5. Driver Management & Ghost / USB Printer Cleanup" "5. Pengelolaan Driver & Pembersihan Printer Hantu/USB" "5. 驱动程序管理与残留 / USB 打印机清理")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Force-Kill Locking Driver Processes ('Driver is in use')" -ForegroundColor White
-            Write-Host "  [2] Disable Print Driver Isolation (Prevent separate process crashes)" -ForegroundColor White
-            Write-Host "  [3] Clean Stale & Corrupted Drivers (Driver Sweeper via pnputil)" -ForegroundColor White
-            Write-Host "  [4] Remove Ghost & Duplicate USB Printers (Copy 1, Copy 2, dead ports)" -ForegroundColor White
-            Write-Host "  [5] Repair Universal V4 Print Class Drivers & Switch PCL / PostScript Mode" -ForegroundColor White
-            Write-Host "  [6] Fix Web Browser Printing (Chrome/Edge Sandbox & Modern UWP Apps)" -ForegroundColor White
-            Write-Host "  [7] Reinstall Windows Virtual Built-in Printers (Microsoft Print to PDF / XPS)" -ForegroundColor White
-            Write-Host "  [8] Lock & Set Default Printer Permanently (Registry Bypass 0x00000709)" -ForegroundColor White
-            Write-Host "  [9] Sanitize Printer Share Names (Strip spaces and illegal characters)" -ForegroundColor White
-            Write-Host "  [10] Open Print Server Properties Management Console" -ForegroundColor White
-            Write-Host "  [11] Force-Uninstall Specific Problematic Printer" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-11], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Hentikan Paksa Proses Driver yang Mengunci ('Driver is in use')" -ForegroundColor White
-            Write-Host "  [2] Matikan Isolasi Driver Printer (Cegah Driver Crash Terpisah)" -ForegroundColor White
-            Write-Host "  [3] Bersihkan Driver Usang / Rusak dari Sistem (Driver Sweeper via pnputil)" -ForegroundColor White
-            Write-Host "  [4] Hapus Printer Hantu & Duplikat Port USB (Ghost Copy 1, Copy 2)" -ForegroundColor White
-            Write-Host "  [5] Perbaiki Driver Kelas Universal V4 & Ganti Mode PCL / PostScript" -ForegroundColor White
-            Write-Host "  [6] Perbaiki Masalah Cetak Browser (Chrome/Edge Sandbox & Aplikasi UWP)" -ForegroundColor White
-            Write-Host "  [7] Pasang Ulang Printer Bawaan Windows (Microsoft Print to PDF / XPS)" -ForegroundColor White
-            Write-Host "  [8] Kunci & Pilih Printer Default Permanen (Bypass Registri 0x00000709)" -ForegroundColor White
-            Write-Host "  [9] Bersihkan Nama Share Printer dari Spasi & Karakter Terlarang" -ForegroundColor White
-            Write-Host "  [10] Buka Properti Server Cetak Windows (Print Server Properties)" -ForegroundColor White
-            Write-Host "  [11] Hapus Instalasi Printer Tertentu Secara Manual" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-11], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Force-Kill Locking Driver Processes ('Driver is in use')" "  [1] Hentikan Paksa Proses Driver yang Mengunci ('Driver is in use')" "  [1] 强制结束锁定驱动程序文件的进程") -ForegroundColor White
+        Write-Host (Get-AppText "  [2] Disable Print Driver Isolation (Prevent separate process crashes)" "  [2] Matikan Isolasi Driver Printer (Cegah Driver Crash Terpisah)" "  [2] 禁用打印驱动程序隔离") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Clean Stale & Corrupted Drivers (Driver Sweeper via pnputil)" "  [3] Bersihkan Driver Usang / Rusak dari Sistem (Driver Sweeper via pnputil)" "  [3] 使用 pnputil 清理残留和损坏的驱动程序") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Remove Ghost & Duplicate USB Printers (Copy 1, Copy 2, dead ports)" "  [4] Hapus Printer Hantu & Duplikat Port USB (Ghost Copy 1, Copy 2)" "  [4] 移除残留及重复 USB 打印机（副本和失效端口）") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Repair Universal V4 Print Class Drivers & Switch PCL / PostScript Mode" "  [5] Perbaiki Driver Kelas Universal V4 & Ganti Mode PCL / PostScript" "  [5] 修复 V4 打印类驱动程序并按需切换 PCL / PostScript") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Fix Web Browser Printing (Chrome/Edge Sandbox & Modern UWP Apps)" "  [6] Perbaiki Masalah Cetak Browser (Chrome/Edge Sandbox & Aplikasi UWP)" "  [6] 修复浏览器打印（Chrome、Edge 和 UWP 应用）") -ForegroundColor White
+        Write-Host (Get-AppText "  [7] Reinstall Windows Virtual Built-in Printers (Microsoft Print to PDF / XPS)" "  [7] Pasang Ulang Printer Bawaan Windows (Microsoft Print to PDF / XPS)" "  [7] 重新安装 Windows 内置虚拟打印机（Microsoft Print to PDF / XPS）") -ForegroundColor White
+        Write-Host (Get-AppText "  [8] Lock & Set Default Printer Permanently (Registry Bypass 0x00000709)" "  [8] Kunci & Pilih Printer Default Permanen (Bypass Registri 0x00000709)" "  [8] 锁定并设置默认打印机（0x00000709）") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Sanitize Printer Share Names (Strip spaces and illegal characters)" "  [9] Bersihkan Nama Share Printer dari Spasi & Karakter Terlarang" "  [9] 清理共享打印机名称中的空格及无效字符") -ForegroundColor White
+        Write-Host (Get-AppText "  [10] Open Print Server Properties Management Console" "  [10] Buka Properti Server Cetak Windows (Print Server Properties)" "  [10] 打开打印服务器属性") -ForegroundColor White
+        Write-Host (Get-AppText "  [11] Force-Uninstall Specific Problematic Printer" "  [11] Hapus Instalasi Printer Tertentu Secara Manual" "  [11] 强制卸载指定的打印机") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-11], L, or B: " "Pilih nomor [1-11], L, atau B: " "请选择 [1-11]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5344,14 +5273,14 @@ function Show-Submenu5 {
             '1' { Force-KillDriverProcess; Pause-User }
             '2' {
                 Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force
-                Write-Host $(if ($isEN) { "  [+] Driver Isolation Disabled." } else { "  [+] Isolasi Driver Dinonaktifkan." }) -ForegroundColor Green
+                Write-Host (Get-AppText "  [+] Driver Isolation Disabled." "  [+] Isolasi Driver Dinonaktifkan." "  [+] 已禁用打印驱动程序隔离。") -ForegroundColor Green
                 Pause-User
             }
             '3' { Sweep-OrphanedDrivers; Pause-User }
             '4' { Remove-GhostUSBPrinters; Pause-User }
             '5' {
                 Fix-V4ClassDriver
-                $askSwitch = Read-Host $(if ($isEN) { "`n  [?] Also switch a printer between PCL and PostScript driver mode? (Y/N)" } else { "`n  [?] Apakah Anda juga ingin mengganti mode driver PCL / PostScript? (Y/N)" })
+                $askSwitch = Read-Host (Get-AppText "`n  [?] Also switch a printer between PCL and PostScript driver mode? (Y/N)" "`n  [?] Apakah Anda juga ingin mengganti mode driver PCL / PostScript? (Y/N)" "`n  [?] 同时切换打印机的 PCL / PostScript 驱动模式？(Y/N)")
                 if ($askSwitch -match '^[yY]') {
                     Switch-DriverMode
                 }
@@ -5370,49 +5299,30 @@ function Show-Submenu5 {
             '9' { Sanitize-PrinterShareName; Pause-User }
             '10' { Manage-Drivers; Pause-User }
             '11' { Uninstall-Printer; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu6 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "6. Credentials, Access Rights & Security (Vault, LSA, UAC)" } else { "6. Kredensial, Hak Akses & Keamanan (Vault, LSA, UAC)" })
+        Show-Header -SubTitle (Get-AppText "6. Credentials, Access Rights & Security (Vault, LSA, UAC)" "6. Kredensial, Hak Akses & Keamanan (Vault, LSA, UAC)" "6. 凭据、访问权限与安全设置（LSA、UAC）")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Save Printer Credentials (Username & Password) to Windows Vault" -ForegroundColor White
-            Write-Host "  [2] Clean Stale/Outdated Printer Credentials from Windows Vault" -ForegroundColor White
-            Write-Host "  [3] Deploy Login Credentials to All User Profiles on This Machine" -ForegroundColor White
-            Write-Host "  [4] Bypass Administrator UAC Network Token Filter for Workgroups" -ForegroundColor White
-            Write-Host "  [5] Align NTLMv2 Authentication Response (LmCompatibilityLevel)" -ForegroundColor White
-            Write-Host "  [6] Relax Strict Security Protections (LSA Protection, Smart App Control, Credential Guard)" -ForegroundColor White
-            Write-Host "  [7] Manage Windows Protected Print / WPP (Win 11 Driver Mode)" -ForegroundColor White
-            Write-Host "  [8] Bypass Point and Print Driver Restrictions (Elevation Override)" -ForegroundColor White
-            Write-Host "  [9] Fix Printer Redirection on Remote Desktop Connections (RDP)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-9], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Simpan Kredensial (User & Password) Printer ke Windows Vault Permanen" -ForegroundColor White
-            Write-Host "  [2] Bersihkan Kredensial Printer yang Usang atau Gagal dari Windows Vault" -ForegroundColor White
-            Write-Host "  [3] Terapkan Kredensial Login ke Semua Profil Pengguna di Komputer Ini" -ForegroundColor White
-            Write-Host "  [4] Bypass Filter Token UAC Administrator untuk Jaringan Workgroup" -ForegroundColor White
-            Write-Host "  [5] Selaraskan Respon Otentikasi NTLMv2 (LmCompatibilityLevel)" -ForegroundColor White
-            Write-Host "  [6] Longgarkan Proteksi Keamanan Ketat (LSA Protection, Smart App Control, Credential Guard)" -ForegroundColor White
-            Write-Host "  [7] Kelola Windows Protected Print / WPP (Mode Proteksi Driver Win 11)" -ForegroundColor White
-            Write-Host "  [8] Bypass Pembatasan Driver Point and Print (Elevation Override)" -ForegroundColor White
-            Write-Host "  [9] Perbaiki Masalah Berbagi Printer pada Sambungan Remote Desktop (RDP)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-9], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Save Printer Credentials (Username & Password) to Windows Vault" "  [1] Simpan Kredensial (User & Password) Printer ke Windows Vault Permanen" "  [1] 将打印机用户名和密码保存到 Windows 凭据管理器") -ForegroundColor White
+        Write-Host (Get-AppText "  [2] Clean Stale/Outdated Printer Credentials from Windows Vault" "  [2] Bersihkan Kredensial Printer yang Usang atau Gagal dari Windows Vault" "  [2] 清理 Windows 凭据管理器中的旧打印机凭据") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Deploy Login Credentials to All User Profiles on This Machine" "  [3] Terapkan Kredensial Login ke Semua Profil Pengguna di Komputer Ini" "  [3] 为此电脑上的所有用户配置登录凭据") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Bypass Administrator UAC Network Token Filter for Workgroups" "  [4] Bypass Filter Token UAC Administrator untuk Jaringan Workgroup" "  [4] 调整工作组中管理员账户的 UAC 网络令牌筛选") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Align NTLMv2 Authentication Response (LmCompatibilityLevel)" "  [5] Selaraskan Respon Otentikasi NTLMv2 (LmCompatibilityLevel)" "  [5] 调整 NTLMv2 身份验证响应（LmCompatibilityLevel）") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Relax Strict Security Protections (LSA Protection, Smart App Control, Credential Guard)" "  [6] Longgarkan Proteksi Keamanan Ketat (LSA Protection, Smart App Control, Credential Guard)" "  [6] 调整安全保护（LSA、智能应用控制和 Credential Guard）") -ForegroundColor White
+        Write-Host (Get-AppText "  [7] Manage Windows Protected Print / WPP (Win 11 Driver Mode)" "  [7] Kelola Windows Protected Print / WPP (Mode Proteksi Driver Win 11)" "  [7] 管理 Windows 受保护打印模式（WPP）") -ForegroundColor White
+        Write-Host (Get-AppText "  [8] Bypass Point and Print Driver Restrictions (Elevation Override)" "  [8] Bypass Pembatasan Driver Point and Print (Elevation Override)" "  [8] 调整指向和打印的驱动程序安装与提权限制") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Fix Printer Redirection on Remote Desktop Connections (RDP)" "  [9] Perbaiki Masalah Berbagi Printer pada Sambungan Remote Desktop (RDP)" "  [9] 修复远程桌面打印机重定向（RDP）") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-9], L, or B: " "Pilih nomor [1-9], L, atau B: " "请选择 [1-9]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5434,47 +5344,28 @@ function Show-Submenu6 {
             '7' { Manage-WPP; Pause-User }
             '8' { Fix-AdvancedPointAndPrint; Pause-User }
             '9' { Fix-RDPPrinter; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu7 {
     while ($true) {
-        $isEN = ($script:lang -eq "EN")
-        $title7 = "7. Pemetaan Port & Sambungan Manual (UNC Port Map & TCP/IP)"
-        if ($isEN) {
-            $title7 = "7. Port Mapping & Manual Connections (UNC Port Map & TCP/IP)"
-        }
+        $title7 = Get-AppText "7. Port Mapping & Manual Connections (UNC Port Map & TCP/IP)" "7. Pemetaan Port & Sambungan Manual (UNC Port Map & TCP/IP)" "7. 端口映射与手动连接（UNC / TCP/IP）"
         Show-Header -SubTitle $title7
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Map Local Port to UNC Share (Auto-Scan or Manual Bypass for Error 0x00000709)" -ForegroundColor Green
-            Write-Host '      (Auto-scan & pick from list or bind directly to \\SERVER\PRINTER)' -ForegroundColor Gray
-            Write-Host "  [2] Remove Previously Created Local UNC Port Mapping" -ForegroundColor White
-            Write-Host "  [3] Convert WSD Printer Port to Stable Standard TCP/IP Socket" -ForegroundColor White
-            Write-Host "  [4] Add Standard TCP/IP Printer Port Manually" -ForegroundColor White
-            Write-Host "  [5] Scan & Discover Shared Printers on Network (Live Network Discovery)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-5], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Petakan Port Lokal ke Jalur Share UNC (Pindai Otomatis / Manual Bypass 0x00000709)" -ForegroundColor Green
-            Write-Host '      (Pindai otomatis & pilih dari daftar atau hubungkan ke \\NAMA-SERVER\PRINTER)' -ForegroundColor Gray
-            Write-Host "  [2] Hapus Pemetaan Port Lokal UNC yang Pernah Dibuat" -ForegroundColor White
-            Write-Host "  [3] Ubah Port Printer dari WSD Menjadi Standar TCP/IP Stabil" -ForegroundColor White
-            Write-Host "  [4] Tambah Port Printer Standar TCP/IP Secara Manual" -ForegroundColor White
-            Write-Host "  [5] Pindai & Temukan Printer yang Dibagikan di Jaringan (Live Discovery)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-5], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Map Local Port to UNC Share (Auto-Scan or Manual Bypass for Error 0x00000709)" "  [1] Petakan Port Lokal ke Jalur Share UNC (Pindai Otomatis / Manual Bypass 0x00000709)" "  [1] 将本地端口映射到 UNC 共享（自动扫描或手动修复 0x00000709）") -ForegroundColor Green
+        Write-Host (Get-AppText '      (Auto-scan & pick from list or bind directly to \\SERVER\PRINTER)' '      (Pindai otomatis & pilih dari daftar atau hubungkan ke \\NAMA-SERVER\PRINTER)' '      （从扫描结果选择，或直接输入 \\SERVER\PRINTER）') -ForegroundColor Gray
+        Write-Host (Get-AppText "  [2] Remove Previously Created Local UNC Port Mapping" "  [2] Hapus Pemetaan Port Lokal UNC yang Pernah Dibuat" "  [2] 移除已有的本地 UNC 端口映射") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Convert WSD Printer Port to Stable Standard TCP/IP Socket" "  [3] Ubah Port Printer dari WSD Menjadi Standar TCP/IP Stabil" "  [3] 将 WSD 打印机端口转换为标准 TCP/IP 端口") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Add Standard TCP/IP Printer Port Manually" "  [4] Tambah Port Printer Standar TCP/IP Secara Manual" "  [4] 手动添加标准 TCP/IP 打印机端口") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Scan & Discover Shared Printers on Network (Live Network Discovery)" "  [5] Pindai & Temukan Printer yang Dibagikan di Jaringan (Live Discovery)" "  [5] 扫描并查找网络共享打印机") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-5], L, or B: " "Pilih nomor [1-5], L, atau B: " "请选择 [1-5]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5488,11 +5379,7 @@ function Show-Submenu7 {
             '4' { Manage-TCPPort; Pause-User }
             '5' { Scan-RemotePrinter; Pause-User }
             default {
-                if ($isEN) {
-                    Write-Host "  [-] Invalid choice." -ForegroundColor Red
-                } else {
-                    Write-Host "  [-] Pilihan tidak valid." -ForegroundColor Red
-                }
+                Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red
                 Start-Sleep -Milliseconds 1200
             }
         }
@@ -5501,58 +5388,31 @@ function Show-Submenu7 {
 
 function Show-Submenu8 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "8. Backup, System Diagnostics & Recovery" } else { "8. Cadangan, Diagnostik & Pemulihan" })
+        Show-Header -SubTitle (Get-AppText "8. Backup, System Diagnostics & Recovery" "8. Cadangan, Diagnostik & Pemulihan" "8. 备份、系统诊断与恢复")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Backup Printer & Network Registry (Always Recommended Before Fixes)" -ForegroundColor Green
-            Write-Host "  [2] Rollback Registry from Previous Backup Snapshot" -ForegroundColor White
-            Write-Host "  [3] Create System Restore Point for System Rollback" -ForegroundColor White
-            Write-Host "  [4] Scan & Repair System Files (SFC /scannow & DISM)" -ForegroundColor White
-            Write-Host "  [5] Test Network Connectivity & Scan Ports (Ping & Port 135/445)" -ForegroundColor White
-            Write-Host "  [6] Audit & Analyze Print Service Event Logs (Event Log Parser)" -ForegroundColor White
-            Write-Host "  [7] Generate Interactive HTML Diagnostic Report" -ForegroundColor White
-            Write-Host "  [8] Scan Active Directory Domain Policy / GPO Intervention" -ForegroundColor White
-            Write-Host "  [9] Backup & Migrate Printers to Another Computer (PrintBRM)" -ForegroundColor White
-            Write-Host "  [10] Force Printer Status to 'Online' (If stuck offline)" -ForegroundColor White
-            Write-Host "  [11] Open Windows Services Console (services.msc)" -ForegroundColor White
-            Write-Host "  [12] Open Repair Execution Log File (Log Manager)" -ForegroundColor White
-            Write-Host "  [13] Quick System Diagnostics Audit" -ForegroundColor White
-            Write-Host "  [14] Verify Mode - Quick Verification of All 48 Fix Values (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [15] Analyze Mode - Drift & Root-Cause Forensic Analysis (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [16] Audit Mode - Full System Audit & Export Report (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [17] Plan Mode - Dry-Run Simulation of AllFix Changes (Read-Only)" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-17], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Cadangkan Registri Printer & Jaringan (Backup Registry Sebelum Perbaikan)" -ForegroundColor Green
-            Write-Host "  [2] Pulihkan Registri dari Cadangan Sebelumnya (Rollback Registry)" -ForegroundColor White
-            Write-Host "  [3] Buat Titik Pemulihan Sistem Windows (System Restore Point)" -ForegroundColor White
-            Write-Host "  [4] Pindai & Perbaiki Kerusakan File Sistem Windows (SFC /scannow & DISM)" -ForegroundColor White
-            Write-Host "  [5] Uji Koneksi & Pindai Port Jaringan Printer (Ping & Port 135/445)" -ForegroundColor White
-            Write-Host "  [6] Audit & Analisis Log Error Layanan Print Windows (Event Log Parser)" -ForegroundColor White
-            Write-Host "  [7] Buat Laporan Diagnostik Interaktif (File HTML Lengkap)" -ForegroundColor White
-            Write-Host "  [8] Pindai Intervensi Kebijakan Domain / GPO yang Mengunci Pengaturan" -ForegroundColor White
-            Write-Host "  [9] Cadangkan / Migrasikan Seluruh Printer ke Komputer Lain (PrintBRM)" -ForegroundColor White
-            Write-Host "  [10] Paksa Status Printer Menjadi 'Online' (Jika Nyangkut Status Offline)" -ForegroundColor White
-            Write-Host "  [11] Buka Jendela Layanan Windows (Services.msc)" -ForegroundColor White
-            Write-Host "  [12] Buka Catatan Log Eksekusi Perbaikan (Log Manager)" -ForegroundColor White
-            Write-Host "  [13] Audit Ringkas Kesehatan Sistem (System Diagnostics Audit)" -ForegroundColor White
-            Write-Host "  [14] Mode Verify - Pemeriksaan Cepat 48 Titik Registri & Layanan (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [15] Mode Analyze - Analisis Akar Masalah & Penyimpangan Sistem (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [16] Mode Audit - Audit Sistem Menyeluruh & Ekspor Berkas Laporan (Read-Only)" -ForegroundColor Cyan
-            Write-Host "  [17] Mode Plan - Simulasi Rencana Perubahan ALLFIX (Read-Only / Dry-Run)" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-17], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Backup Printer & Network Registry (Always Recommended Before Fixes)" "  [1] Cadangkan Registri Printer & Jaringan (Backup Registry Sebelum Perbaikan)" "  [1] 备份打印机和网络注册表（建议修复前执行）") -ForegroundColor Green
+        Write-Host (Get-AppText "  [2] Rollback Registry from Previous Backup Snapshot" "  [2] Pulihkan Registri dari Cadangan Sebelumnya (Rollback Registry)" "  [2] 从备份恢复注册表") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Create System Restore Point for System Rollback" "  [3] Buat Titik Pemulihan Sistem Windows (System Restore Point)" "  [3] 创建系统还原点") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Scan & Repair System Files (SFC /scannow & DISM)" "  [4] Pindai & Perbaiki Kerusakan File Sistem Windows (SFC /scannow & DISM)" "  [4] 扫描并修复系统文件（SFC /scannow 和 DISM）") -ForegroundColor White
+        Write-Host (Get-AppText "  [5] Test Network Connectivity & Scan Ports (Ping & Port 135/445)" "  [5] Uji Koneksi & Pindai Port Jaringan Printer (Ping & Port 135/445)" "  [5] 测试网络和端口连通性（Ping 与端口 135/445）") -ForegroundColor White
+        Write-Host (Get-AppText "  [6] Audit & Analyze Print Service Event Logs (Event Log Parser)" "  [6] Audit & Analisis Log Error Layanan Print Windows (Event Log Parser)" "  [6] 审计并分析打印服务事件日志") -ForegroundColor White
+        Write-Host (Get-AppText "  [7] Generate Interactive HTML Diagnostic Report" "  [7] Buat Laporan Diagnostik Interaktif (File HTML Lengkap)" "  [7] 生成交互式 HTML 诊断报告") -ForegroundColor White
+        Write-Host (Get-AppText "  [8] Scan Active Directory Domain Policy / GPO Intervention" "  [8] Pindai Intervensi Kebijakan Domain / GPO yang Mengunci Pengaturan" "  [8] 检测 Active Directory 域策略 / GPO 干预") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Backup & Migrate Printers to Another Computer (PrintBRM)" "  [9] Cadangkan / Migrasikan Seluruh Printer ke Komputer Lain (PrintBRM)" "  [9] 备份和迁移打印机（PrintBRM）") -ForegroundColor White
+        Write-Host (Get-AppText "  [10] Force Printer Status to 'Online' (If stuck offline)" "  [10] Paksa Status Printer Menjadi 'Online' (Jika Nyangkut Status Offline)" "  [10] 强制打印机联机") -ForegroundColor White
+        Write-Host (Get-AppText "  [11] Open Windows Services Console (services.msc)" "  [11] Buka Jendela Layanan Windows (Services.msc)" "  [11] 打开 Windows 服务控制台（services.msc）") -ForegroundColor White
+        Write-Host (Get-AppText "  [12] Open Repair Execution Log File (Log Manager)" "  [12] Buka Catatan Log Eksekusi Perbaikan (Log Manager)" "  [12] 打开修复日志") -ForegroundColor White
+        Write-Host (Get-AppText "  [13] Quick System Diagnostics Audit" "  [13] Audit Ringkas Kesehatan Sistem (System Diagnostics Audit)" "  [13] 快速系统诊断") -ForegroundColor White
+        Write-Host (Get-AppText "  [14] Verify Mode - Quick Verification of All 48 Fix Values (Read-Only)" "  [14] Mode Verify - Pemeriksaan Cepat 48 Titik Registri & Layanan (Read-Only)" "  [14] 验证模式 - 快速检查修复配置（只读）") -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [15] Analyze Mode - Drift & Root-Cause Forensic Analysis (Read-Only)" "  [15] Mode Analyze - Analisis Akar Masalah & Penyimpangan Sistem (Read-Only)" "  [15] 分析模式 - 分析配置偏差与故障原因（只读）") -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [16] Audit Mode - Full System Audit & Export Report (Read-Only)" "  [16] Mode Audit - Audit Sistem Menyeluruh & Ekspor Berkas Laporan (Read-Only)" "  [16] 审计模式 - 完整审计并导出报告（只读）") -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [17] Plan Mode - Dry-Run Simulation of AllFix Changes (Read-Only)" "  [17] Mode Plan - Simulasi Rencana Perubahan ALLFIX (Read-Only / Dry-Run)" "  [17] 计划模式 - 预演 ALLFIX 更改（只读）") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-17], L, or B: " "Pilih nomor [1-17], L, atau B: " "请选择 [1-17]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5585,39 +5445,25 @@ function Show-Submenu8 {
             '92' { Invoke-AnalyzeMode; Pause-User }
             '93' { Invoke-AuditMode; Pause-User }
             '94' { Invoke-PlanMode; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
 
 function Show-Submenu9 {
     do {
-        $isEN = ($script:lang -eq "EN")
-        Show-Header -SubTitle $(if ($isEN) { "9. Help & Usage Guide" } else { "9. Panduan & Bantuan Penggunaan" })
+        Show-Header -SubTitle (Get-AppText "9. Help & Usage Guide" "9. Panduan & Bantuan Penggunaan" "9. 帮助与使用指南")
         Write-Host ""
-        if ($isEN) {
-            Write-Host "  [1] Show Quick Guide & Office Troubleshooting Flow" -ForegroundColor White
-            Write-Host "  [2] Open Offline HTML Documentation in Browser" -ForegroundColor White
-            Write-Host "  [3] Detect Current Windows Version & Architecture" -ForegroundColor White
-            Write-Host "  [4] Run Windows Built-in Printer Troubleshooter (msdt)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Switch Language / Ganti Bahasa" -ForegroundColor DarkCyan
-            Write-Host "  [B] Back to Main Menu" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Select option [1-4], L, or B: " -NoNewline -ForegroundColor Yellow
-        } else {
-            Write-Host "  [1] Tampilkan Panduan Singkat & Langkah Alur Perbaikan Kantor" -ForegroundColor White
-            Write-Host "  [2] Buka Dokumentasi Lengkap Offline (File HTML)" -ForegroundColor White
-            Write-Host "  [3] Deteksi Versi & Arsitektur Windows Saat Ini" -ForegroundColor White
-            Write-Host "  [4] Jalankan Troubleshooter Bawaan Windows (msdt)" -ForegroundColor White
-            Write-Host ""
-            Write-Host "  [L] Ganti Bahasa / Switch to English" -ForegroundColor DarkCyan
-            Write-Host "  [B] Kembali ke Menu Utama" -ForegroundColor Cyan
-            Write-Host ""
-            Write-Host ("-" * 86) -ForegroundColor Cyan
-            Write-Host "Pilih nomor [1-4], L, atau B: " -NoNewline -ForegroundColor Yellow
-        }
+        Write-Host (Get-AppText "  [1] Show Quick Guide & Office Troubleshooting Flow" "  [1] Tampilkan Panduan Singkat & Langkah Alur Perbaikan Kantor" "  [1] 查看快速使用指南和常见故障处理流程") -ForegroundColor White
+        Write-Host (Get-AppText "  [2] Open Offline HTML Documentation in Browser" "  [2] Buka Dokumentasi Lengkap Offline (File HTML)" "  [2] 在浏览器中打开离线 HTML 文档") -ForegroundColor White
+        Write-Host (Get-AppText "  [3] Detect Current Windows Version & Architecture" "  [3] Deteksi Versi & Arsitektur Windows Saat Ini" "  [3] 检测当前 Windows 版本及处理器架构") -ForegroundColor White
+        Write-Host (Get-AppText "  [4] Run Windows Built-in Printer Troubleshooter (msdt)" "  [4] Jalankan Troubleshooter Bawaan Windows (msdt)" "  [4] 运行 Windows 自带的打印机疑难解答（msdt）") -ForegroundColor White
+        Write-Host ""
+        Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
+        Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host ("-" * 86) -ForegroundColor Cyan
+        Write-Host (Get-AppText "Select option [1-4], L, or B: " "Pilih nomor [1-4], L, atau B: " "请选择 [1-4]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5629,7 +5475,7 @@ function Show-Submenu9 {
             '2' { Show-Help -Topic "all"; Pause-User }
             '3' { Detect-Win; Pause-User }
             '4' { Start-Troubleshooter; Pause-User }
-            default { Write-Host $(if ($isEN) { "  [-] Invalid choice." } else { "  [-] Pilihan tidak valid." }) -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
+            default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
         }
     } while ($true)
 }
@@ -5651,52 +5497,27 @@ function Show-MainMenu {
 
     Show-Header
     Write-Host ""
-    if ($script:lang -eq "EN") {
-        Write-Host "  SELECT REPAIR CATEGORY:" -ForegroundColor Yellow
-        Write-Host ""
-        Write-Host "  [1] Quick & Automated Solutions (ALLFIX & Modern Win 11)" -ForegroundColor Green -NoNewline
-        Write-Host "  <-- RECOMMENDED" -ForegroundColor Red
-        Write-Host "  [2] Fix Specific Error Codes (0x11b, 0x709, 0xbc4, 0x040, etc.)" -ForegroundColor White
-        Write-Host "  [3] Network, File & Printer Sharing (SMB) & Firewall" -ForegroundColor White
-        Write-Host "  [4] Print Spooler Service & Print Queue Maintenance" -ForegroundColor White
-        Write-Host "  [5] Driver Management & Ghost / USB Printer Cleanup" -ForegroundColor White
-        Write-Host "  [6] Credentials, Access Rights & Security (Vault, LSA, UAC)" -ForegroundColor White
-        Write-Host "  [7] Port Mapping & Manual Connections (UNC Port Map & TCP/IP)" -ForegroundColor White
-        Write-Host "  [8] Backup, System Diagnostics & Recovery" -ForegroundColor White
-        Write-Host ""
-        Write-Host "  [9] Help & Usage Guide" -ForegroundColor Cyan
-        Write-Host "  [L] Switch to Bahasa Indonesia" -ForegroundColor Yellow
-        Write-Host "  [0] Exit Application" -ForegroundColor DarkGray
-        Write-Host ""
-        Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "  [Shortcut Tips]: Enter menu (1-9), press [L] to switch language, module codes (1-95)," -ForegroundColor Gray
-        Write-Host "                   or direct mode: plan, analyze, audit, verify, debug, or classic codes." -ForegroundColor Gray
-        Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "Select option: " -NoNewline -ForegroundColor Yellow
-    }
-    else {
-        Write-Host "  PILIH KATEGORI PERBAIKAN:" -ForegroundColor Yellow
-        Write-Host ""
-        Write-Host "  [1] Solusi Cepat & Otomatis (ALLFIX & Windows 11 Terbaru)" -ForegroundColor Green -NoNewline
-        Write-Host "  <-- REKOMENDASI UTAMA" -ForegroundColor Red
-        Write-Host "  [2] Perbaikan Kode Error Spesifik (0x11b, 0x709, 0xbc4, 0x040, dll.)" -ForegroundColor White
-        Write-Host "  [3] Pengaturan Jaringan, Berbagi (SMB) & Firewall" -ForegroundColor White
-        Write-Host "  [4] Layanan Print Spooler & Pembersihan Antrean Cetak" -ForegroundColor White
-        Write-Host "  [5] Pengelolaan Driver & Pembersihan Printer Hantu/USB" -ForegroundColor White
-        Write-Host "  [6] Kredensial, Hak Akses & Keamanan Windows (Vault, LSA, UAC)" -ForegroundColor White
-        Write-Host "  [7] Pemetaan Port & Sambungan Manual (UNC Port Map & TCP/IP)" -ForegroundColor White
-        Write-Host "  [8] Cadangan (Backup), Diagnostik & Pemulihan Sistem" -ForegroundColor White
-        Write-Host ""
-        Write-Host "  [9] Panduan & Bantuan Penggunaan" -ForegroundColor Cyan
-        Write-Host "  [L] Ganti ke English" -ForegroundColor Yellow
-        Write-Host "  [0] Keluar dari Aplikasi" -ForegroundColor DarkGray
-        Write-Host ""
-        Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "  [Tips Pintasan]: Ketik nomor menu (1-9), [L] ganti bahasa, kode modul (1-95)," -ForegroundColor Gray
-        Write-Host "                   atau ketik langsung mode: plan, analyze, audit, verify, debug." -ForegroundColor Gray
-        Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host "Pilih nomor menu: " -NoNewline -ForegroundColor Yellow
-    }
+    Write-Host (Get-AppText "  SELECT REPAIR CATEGORY:" "  PILIH KATEGORI PERBAIKAN:" "  请选择修复类别：") -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host (Get-AppText "  [1] Quick & Automated Solutions (ALLFIX & Modern Win 11)" "  [1] Solusi Cepat & Otomatis (ALLFIX & Windows 11 Terbaru)" "  [1] 快速与自动修复（ALLFIX 和新版 Windows 11）") -ForegroundColor Green -NoNewline
+    Write-Host (Get-AppText "  <-- RECOMMENDED" "  <-- REKOMENDASI UTAMA" "  <-- 推荐") -ForegroundColor Red
+    Write-Host (Get-AppText "  [2] Fix Specific Error Codes (0x11b, 0x709, 0xbc4, 0x040, etc.)" "  [2] Perbaikan Kode Error Spesifik (0x11b, 0x709, 0xbc4, 0x040, dll.)" "  [2] 按错误代码修复（0x11b、0x709、0xbc4、0x040 等）") -ForegroundColor White
+    Write-Host (Get-AppText "  [3] Network, File & Printer Sharing (SMB) & Firewall" "  [3] Pengaturan Jaringan, Berbagi (SMB) & Firewall" "  [3] 网络、文件和打印机共享（SMB）及防火墙") -ForegroundColor White
+    Write-Host (Get-AppText "  [4] Print Spooler Service & Print Queue Maintenance" "  [4] Layanan Print Spooler & Pembersihan Antrean Cetak" "  [4] 打印后台处理服务和打印队列维护") -ForegroundColor White
+    Write-Host (Get-AppText "  [5] Driver Management & Ghost / USB Printer Cleanup" "  [5] Pengelolaan Driver & Pembersihan Printer Hantu/USB" "  [5] 驱动程序管理与残留 / USB 打印机清理") -ForegroundColor White
+    Write-Host (Get-AppText "  [6] Credentials, Access Rights & Security (Vault, LSA, UAC)" "  [6] Kredensial, Hak Akses & Keamanan Windows (Vault, LSA, UAC)" "  [6] 凭据、访问权限与安全设置（LSA、UAC）") -ForegroundColor White
+    Write-Host (Get-AppText "  [7] Port Mapping & Manual Connections (UNC Port Map & TCP/IP)" "  [7] Pemetaan Port & Sambungan Manual (UNC Port Map & TCP/IP)" "  [7] 端口映射与手动连接（UNC / TCP/IP）") -ForegroundColor White
+    Write-Host (Get-AppText "  [8] Backup, System Diagnostics & Recovery" "  [8] Cadangan (Backup), Diagnostik & Pemulihan Sistem" "  [8] 备份、系统诊断与恢复") -ForegroundColor White
+    Write-Host ""
+    Write-Host (Get-AppText "  [9] Help & Usage Guide" "  [9] Panduan & Bantuan Penggunaan" "  [9] 帮助与使用指南") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [L] Switch language / 切换语言" "  [L] Ganti bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor Yellow
+    Write-Host (Get-AppText "  [0] Exit Application" "  [0] Keluar dari Aplikasi" "  [0] 退出工具") -ForegroundColor DarkGray
+    Write-Host ""
+    Write-Host ("-" * 86) -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [Shortcut Tips]: Enter menu (1-9), press [L] to switch language, module codes (1-95)," "  [Tips Pintasan]: Ketik nomor menu (1-9), [L] ganti bahasa, kode modul (1-95)," "  [快捷输入] 菜单编号（1-9）、L 切换语言、模块编号（1-95），") -ForegroundColor Gray
+    Write-Host (Get-AppText "                   or direct mode: plan, analyze, audit, verify, debug, or classic codes." "                   atau ketik langsung mode: plan, analyze, audit, verify, debug." "             或输入 plan、analyze、audit、verify、debug 直接运行相应模式。") -ForegroundColor Gray
+    Write-Host ("-" * 86) -ForegroundColor Cyan
+    Write-Host (Get-AppText "Select option: " "Pilih nomor menu: " "请选择： ") -NoNewline -ForegroundColor Yellow
 }
 
 function Invoke-Module {
@@ -5705,9 +5526,8 @@ function Invoke-Module {
     if (-not $num) { return }
 
     Clear-Screen
-    $isEN = ($script:lang -eq "EN")
     Write-Host ("=" * 86) -ForegroundColor Cyan
-    Write-Host $(if ($isEN) { "  EXECUTING REPAIR MODULE [$Code]" } else { "  MENJALANKAN MODUL PERBAIKAN [$Code]" }) -ForegroundColor Yellow
+    Write-Host (Get-AppText "  EXECUTING REPAIR MODULE [$Code]" "  MENJALANKAN MODUL PERBAIKAN [$Code]" "  正在执行修复模块 [$Code]") -ForegroundColor Yellow
     Write-Host ("=" * 86) -ForegroundColor Cyan
     Write-Host ""
 
@@ -5751,7 +5571,7 @@ function Invoke-Module {
         '37' { Nuke-PrintQueue }
         '38' { Reset-SpoolerDependencyRegistry }
         '39' { Manage-Drivers }
-        '40' { Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force; Write-Host $(if ($isEN) { "  [+] Driver Isolation Disabled." } else { "  [+] Isolasi Driver Dinonaktifkan." }) -ForegroundColor Green }
+        '40' { Set-SafeReg -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Print" -Name IsolationPolicy -Value 0 -Type DWord -Force; Write-Host (Get-AppText "  [+] Driver Isolation Disabled." "  [+] Isolasi Driver Dinonaktifkan." "  [+] 已禁用打印驱动程序隔离。") -ForegroundColor Green }
         '41' { Fix-V4ClassDriver }
         '42' { Switch-DriverMode }
         '43' { Sweep-OrphanedDrivers }
@@ -5800,14 +5620,14 @@ function Invoke-Module {
         '86' { Map-LocalPortUNC }
         '87' { Remove-LocalPortUNC }
         '88' { Restart-PC }
-        '89' { Write-Log $(if ($isEN) { "Application terminated." } else { "Aplikasi Dihentikan." }) -Type "INFO"; exit }
+        '89' { Write-Log (Get-AppText "Application terminated." "Aplikasi Dihentikan." "已退出工具。") -Type "INFO"; exit }
         '90' { Remove-SpoolerWatchdog }
         '91' { Invoke-VerifyMode; Pause-User }
         '92' { Invoke-AnalyzeMode; Pause-User }
         '93' { Invoke-AuditMode; Pause-User }
         '94' { Invoke-PlanMode; Pause-User }
         '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
-        default { Write-Host $(if ($isEN) { "  [-] Module [$Code] not found. Enter valid code (1-95)." } else { "  [-] Modul [$Code] tidak ditemukan. Masukkan kode modul yang valid (1-95)." }) -ForegroundColor Red }
+        default { Write-Host (Get-AppText "  [-] Module [$Code] not found. Enter valid code (1-95)." "  [-] Modul [$Code] tidak ditemukan. Masukkan kode modul yang valid (1-95)." "  [-] 未找到模块 [$Code]。请输入有效的编号（1-95）。") -ForegroundColor Red }
     }
 }
 
@@ -5822,66 +5642,66 @@ function Invoke-VerifyMode {
 
     if (-not $SuppressHeader) {
         Write-Host "`n  ======================================================================" -ForegroundColor Cyan
-        Write-Host "        VERIFY MODE - Checking all expected fix values (READ-ONLY)" -ForegroundColor Yellow
+        Write-Host (Get-AppText "        VERIFY MODE - Checking all expected fix values (READ-ONLY)" -Zh "        验证模式 - 检查预期修复配置（只读）") -ForegroundColor Yellow
         Write-Host "  ======================================================================" -ForegroundColor Cyan
-        Write-Host "  No changes will be made.`n" -ForegroundColor Gray
+        Write-Host (Get-AppText "  No changes will be made.`n" -Zh "  本次检查不会修改系统设置。`n") -ForegroundColor Gray
     }
 
     $checks = @(
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="RpcAuthnLevelPrivacyEnabled"; E=0; L="RPC Auth Privacy (0x11b)" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcUseNamedPipeProtocol"; E=1; L="RPC Named Pipes" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcTcpEnable"; E=1; L="RPC TCP Enable" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcProtocols"; E=7; L="RPC Protocols" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="ForceKerberosForRpc"; E=0; L="RPC Kerberos Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthenticationLevel"; E=0; L="RPC Auth Level" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="RequireSecuritySignature"; E=0; L="SMB Client Signing Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="AllowInsecureGuestAuth"; E=1; L="SMB Guest Auth" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="KeepConn"; E=65535; L="KeepConn (0x40)" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="RequireSecuritySignature"; E=0; L="SMB Server Signing Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="EnableSecuritySignature"; E=0; L="SMB Server Enable Signing" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="restrictnullsessaccess"; E=0; L="Null Session Access" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="DisableStrictNameChecking"; E=1; L="Strict Name Check Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="RunAsPPL"; E=0; L="LSA Protection Downgraded" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LmCompatibilityLevel"; E=3; L="NTLMv2 Strict" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LimitBlankPasswordUse"; E=0; L="Password Sharing Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="everyoneincludesanonymous"; E=1; L="Everyone = Anonymous" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LsaCfgFlags"; E=0; L="Credential Guard Bypassed" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinClientSec"; E=0; L="NTLM Min Client Sec" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinServerSec"; E=0; L="NTLM Min Server Sec" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; E=0; L="P&P InForest (Workgroup Allowed)" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; E=0; L="P&P TrustedServers Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; E=0; L="P&P Restricted Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; E=0; L="P&P V3 Drivers Permitted" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; E=0; L="Point & Print Admin Bypass" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; E=1; L="P&P Elevation Install" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; E=1; L="P&P Elevation Update" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="PackagePointAndPrintServerList"; E=0; L="P&P Package Server List Off" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="Enabled"; E=0; L="WPP Disabled" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="RegisterSpoolerRemoteRpcEndPoint"; E=1; L="Remote RPC Endpoint" },
-        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="ForceCSREMFDespooling"; E=0; L="CSR EMF Despooling Allowed" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="DnsOnWire"; E=1; L="DNS on Wire" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="CopyFilesPolicy"; E=1; L="Copy Files Policy" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"; N="HiberbootEnabled"; E=0; L="Fast Startup Off" },
-        @{ P="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; N="LocalAccountTokenFilterPolicy"; E=1; L="UAC Token Filter Off" },
-        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; E=0; L="Vuln Driver Blocklist Off" }
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="RpcAuthnLevelPrivacyEnabled"; E=0; L=(Get-AppText "RPC Auth Privacy (0x11b)" -Zh "RPC 身份验证隐私（0x11b）") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcUseNamedPipeProtocol"; E=1; L=(Get-AppText "RPC Named Pipes" -Zh "RPC 命名管道") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcTcpEnable"; E=1; L=(Get-AppText "RPC TCP Enable" -Zh "RPC TCP 启用") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcProtocols"; E=7; L=(Get-AppText "RPC Protocols" -Zh "RPC 协议") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="ForceKerberosForRpc"; E=0; L=(Get-AppText "RPC Kerberos Disabled" -Zh "RPC Kerberos 禁用") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC"; N="RpcAuthenticationLevel"; E=0; L=(Get-AppText "RPC Auth Level" -Zh "RPC 身份验证级别") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="RequireSecuritySignature"; E=0; L=(Get-AppText "SMB Client Signing Off" -Zh "SMB 客户端签名") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="AllowInsecureGuestAuth"; E=1; L=(Get-AppText "SMB Guest Auth" -Zh "SMB 来宾验证") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters"; N="KeepConn"; E=65535; L=(Get-AppText "KeepConn (0x40)" -Zh "KeepConn（0x40）") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="RequireSecuritySignature"; E=0; L=(Get-AppText "SMB Server Signing Off" -Zh "SMB 服务端强制签名") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="EnableSecuritySignature"; E=0; L=(Get-AppText "SMB Server Enable Signing" -Zh "SMB 服务端启用签名") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="restrictnullsessaccess"; E=0; L=(Get-AppText "Null Session Access" -Zh "空会话访问") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; N="DisableStrictNameChecking"; E=1; L=(Get-AppText "Strict Name Check Off" -Zh "严格名称检查") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="RunAsPPL"; E=0; L=(Get-AppText "LSA Protection Downgraded" -Zh "LSA 保护") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LmCompatibilityLevel"; E=3; L=(Get-AppText "NTLMv2 Strict" -Zh "NTLMv2 设置") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LimitBlankPasswordUse"; E=0; L=(Get-AppText "Password Sharing Off" -Zh "密码保护共享") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="everyoneincludesanonymous"; E=1; L=(Get-AppText "Everyone = Anonymous" -Zh "Everyone 包含匿名用户") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa"; N="LsaCfgFlags"; E=0; L=(Get-AppText "Credential Guard Bypassed" -Zh "Credential Guard") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinClientSec"; E=0; L=(Get-AppText "NTLM Min Client Sec" -Zh "NTLM 客户端最低安全性") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0"; N="NtlmMinServerSec"; E=0; L=(Get-AppText "NTLM Min Server Sec" -Zh "NTLM 服务端最低安全性") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="InForest"; E=0; L=(Get-AppText "P&P InForest (Workgroup Allowed)" -Zh "指向和打印 - InForest") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="TrustedServers"; E=0; L=(Get-AppText "P&P TrustedServers Disabled" -Zh "指向和打印 - TrustedServers") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="Restricted"; E=0; L=(Get-AppText "P&P Restricted Disabled" -Zh "指向和打印 - Restricted") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="PackagePointAndPrintOnly"; E=0; L=(Get-AppText "P&P V3 Drivers Permitted" -Zh "指向和打印 - V3 驱动") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="RestrictDriverInstallationToAdministrators"; E=0; L=(Get-AppText "Point & Print Admin Bypass" -Zh "指向和打印 - 管理员限制") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnInstall"; E=1; L=(Get-AppText "P&P Elevation Install" -Zh "指向和打印 - 安装提权") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N="NoWarningNoElevationOnUpdate"; E=1; L=(Get-AppText "P&P Elevation Update" -Zh "指向和打印 - 更新提权") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PackagePointAndPrint"; N="PackagePointAndPrintServerList"; E=0; L=(Get-AppText "P&P Package Server List Off" -Zh "程序包指向和打印 - 服务器列表") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"; N="Enabled"; E=0; L=(Get-AppText "WPP Disabled" -Zh "Windows 受保护打印") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="RegisterSpoolerRemoteRpcEndPoint"; E=1; L=(Get-AppText "Remote RPC Endpoint" -Zh "远程 RPC 终结点") },
+        @{ P="HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers"; N="ForceCSREMFDespooling"; E=0; L=(Get-AppText "CSR EMF Despooling Allowed" -Zh "CSR EMF 后台处理") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="DnsOnWire"; E=1; L=(Get-AppText "DNS on Wire" -Zh "通报 DNS 名称") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Print"; N="CopyFilesPolicy"; E=1; L=(Get-AppText "Copy Files Policy" -Zh "文件复制策略") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"; N="HiberbootEnabled"; E=0; L=(Get-AppText "Fast Startup Off" -Zh "快速启动") },
+        @{ P="HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"; N="LocalAccountTokenFilterPolicy"; E=1; L=(Get-AppText "UAC Token Filter Off" -Zh "UAC 令牌筛选") },
+        @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; E=0; L=(Get-AppText "Vuln Driver Blocklist Off" -Zh "易受攻击驱动程序阻止列表") }
     )
 
     foreach ($c in $checks) {
         $actual = $null
         try { $actual = (Get-ItemProperty -Path $c.P -Name $c.N -ErrorAction Stop).$($c.N) } catch { $actual = $null }
         if ($null -eq $actual) {
-            $lineStr = ("  [MISSING] {0,-40} (expected {1}) [{2}\{3}]" -f $c.L, $c.E, $c.P, $c.N)
-            Write-Host ("  [MISSING] {0,-40} (expected {1})" -f $c.L, $c.E) -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (expected {1}) [{2}\{3}]" -Zh "  [缺失] {0,-40}（预期 {1}）[{2}\{3}]") -f $c.L, $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [MISSING] {0,-40} (expected {1})" -Zh "  [缺失] {0,-40}（预期 {1}）") -f $c.L, $c.E) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
         } elseif ("$actual" -ne "$($c.E)") {
-            $lineStr = ("  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -f $c.L, $actual, $c.E, $c.P, $c.N)
-            Write-Host ("  [FAIL]    {0,-40} = {1} (expected {2})" -f $c.L, $actual, $c.E) -ForegroundColor Red
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -Zh "  [不符] {0,-40} = {1}（预期 {2}）[{3}\{4}]") -f $c.L, $actual, $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2})" -Zh "  [不符] {0,-40} = {1}（预期 {2}）") -f $c.L, $actual, $c.E) -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ("  [OK]      {0,-40} = {1} [{2}\{3}]" -f $c.L, $actual, $c.P, $c.N)
-            Write-Host ("  [OK]      {0,-40} = {1}" -f $c.L, $actual) -ForegroundColor Green
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = {1} [{2}\{3}]" -Zh "  [正常] {0,-40} = {1} [{2}\{3}]") -f $c.L, $actual, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [OK]      {0,-40} = {1}" -Zh "  [正常] {0,-40} = {1}") -f $c.L, $actual) -ForegroundColor Green
             $details += $lineStr
             $ok++
         }
@@ -5892,13 +5712,13 @@ function Invoke-VerifyMode {
     $legacy = $null
     try { $legacy = (Get-ItemProperty -Path $hkcuWin -Name LegacyDefaultPrinterMode -ErrorAction Stop).LegacyDefaultPrinterMode } catch { $legacy = $null }
     if ($legacy -eq 1) {
-        $lineStr = ("  [OK]      {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]" -f "HKCU LegacyDefaultPrinterMode", $hkcuWin)
-        Write-Host ("  [OK]      {0,-40} = 1" -f "HKCU LegacyDefaultPrinterMode") -ForegroundColor Green
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]" -Zh "  [正常] {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $hkcuWin)
+        Write-Host ((Get-AppText "  [OK]      {0,-40} = 1" -Zh "  [正常] {0,-40} = 1") -f "HKCU LegacyDefaultPrinterMode") -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ("  [FAIL]    {0,-40} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -f "HKCU LegacyDefaultPrinterMode", $legacy, $hkcuWin)
-        Write-Host ("  [FAIL]    {0,-40} = {1} (expected 1)" -f "HKCU LegacyDefaultPrinterMode", $legacy) -ForegroundColor Red
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -Zh "  [不符] {0,-40} = {1}（预期 1）[{2}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $legacy, $hkcuWin)
+        Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1)" -Zh "  [不符] {0,-40} = {1}（预期 1）") -f "HKCU LegacyDefaultPrinterMode", $legacy) -ForegroundColor Red
         $details += $lineStr
         $fail++
     }
@@ -5908,12 +5728,12 @@ function Invoke-VerifyMode {
     $procDriver = $null
     try { $procDriver = (Get-ItemProperty -Path $proc64Key -Name Driver -ErrorAction Stop).Driver } catch { $procDriver = $null }
     if ($procDriver -eq "winprint.dll") {
-        $lineStr = ("  [OK]      {0,-40} = winprint.dll" -f "winprint Print Processor Driver")
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = winprint.dll" -Zh "  [正常] {0,-40} = winprint.dll") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ("  [FAIL]    {0,-40} = {1} (expected winprint.dll)" -f "winprint Print Processor Driver", $procDriver)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected winprint.dll)" -Zh "  [不符] {0,-40} = {1}（预期 winprint.dll）") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"), $procDriver)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5942,12 +5762,12 @@ function Invoke-VerifyMode {
         }
     } catch {}
     if ($brokenHandleCount -eq 0) {
-        $lineStr = ("  [OK]      {0,-40} = Clean (0 corrupted/split-brain handles)" -f "Network Printer Handles (0x06)")
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = Clean (0 corrupted/split-brain handles)" -Zh "  [正常] {0,-40} = 无损坏或不一致的句柄") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ("  [FAIL]    {0,-40} = {1} corrupted/split-brain handle(s) (0x06 risk)" -f "Network Printer Handles (0x06)", $brokenHandleCount)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} corrupted/split-brain handle(s) (0x06 risk)" -Zh "  [不符] {0,-40} = {1} 个损坏或不一致的句柄（可能导致 0x06）") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"), $brokenHandleCount)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5960,12 +5780,12 @@ function Invoke-VerifyMode {
         $dllBuild = 0
         try { $dllBuild = (Get-Item $v3DllPath -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
         if ($dllBuild -ge 22000) {
-            $lineStr = ("  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -f "V3 Framework DLL Compatibility", $dllBuild)
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -Zh "  [不符] {0,-40} = Windows 10 上发现 Win11 内部版本 {1}（可能导致 0x06）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ("  [OK]      {0,-40} = Build {1} (Native Win10)" -f "V3 Framework DLL Compatibility", $dllBuild)
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Build {1} (Native Win10)" -Zh "  [正常] {0,-40} = 内部版本 {1}（Windows 10 原生文件）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
@@ -5976,12 +5796,12 @@ function Invoke-VerifyMode {
     foreach ($svc in @("spooler","RpcSs","DcomLaunch","LanmanWorkstation","LanmanServer")) {
         $state = (Get-Service $svc -ErrorAction SilentlyContinue).Status
         if ($state -eq 'Running') {
-            $lineStr = ("  [OK]      {0,-40} = Running" -f "Service: $svc")
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Running" -Zh "  [正常] {0,-40} = 正在运行") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ("  [FAIL]    {0,-40} = {1} (expected Running)" -f "Service: $svc", $state)
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected Running)" -Zh "  [不符] {0,-40} = {1}（预期正在运行）") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"), $state)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
@@ -5991,12 +5811,12 @@ function Invoke-VerifyMode {
     # Network profile
     $publicProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
     if ($publicProfiles.Count -eq 0) {
-        $lineStr = ("  [OK]      {0,-40} = All Private / Domain" -f "Network Profile Category")
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = All Private / Domain" -Zh "  [正常] {0,-40} = 均为专用或域网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ("  [FAIL]    {0,-40} = {1} Public network(s)" -f "Network Profile Category", $publicProfiles.Count)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} Public network(s)" -Zh "  [不符] {0,-40} = {1} 个公用网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"), $publicProfiles.Count)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -6006,20 +5826,20 @@ function Invoke-VerifyMode {
     foreach ($tn in @("PrinterFixPostUpdate","PrinterFixLogonReconnect","PrinterFixNetworkWatchdog")) {
         $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
         if ($task -and $task.State -ne 'Disabled') {
-            $lineStr = ("  [OK]      {0,-40} = Active" -f "Task: $tn")
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Active" -Zh "  [正常] {0,-40} = 已启用") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ("  [MISSING] {0,-40} (not installed or disabled)" -f "Task: $tn")
-            Write-Host ("  [MISSING] {0,-40} (not installed)" -f "Task: $tn") -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (not installed or disabled)" -Zh "  [缺失] {0,-40}（未安装或已禁用）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
+            Write-Host ((Get-AppText "  [MISSING] {0,-40} (not installed)" -Zh "  [缺失] {0,-40}（未安装）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn")) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
         }
     }
 
     Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host ("  RESULT: {0} OK, {1} FAILED, {2} MISSING" -f $ok, $fail, $missing) -ForegroundColor $(if ($fail + $missing -eq 0) { "Green" } else { "Yellow" })
+    Write-Host ((Get-AppText "  RESULT: {0} OK, {1} FAILED, {2} MISSING" -Zh "  验证结果：{0} 项正常，{1} 项不符，{2} 项缺失") -f $ok, $fail, $missing) -ForegroundColor $(if ($fail + $missing -eq 0) { "Green" } else { "Yellow" })
     Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
 
     return [PSCustomObject]@{
@@ -6032,21 +5852,21 @@ function Invoke-VerifyMode {
 
 function Invoke-AuditMode {
     Write-Host "`n  ======================================================================" -ForegroundColor Cyan
-    Write-Host "        AUDIT MODE - Full system audit (READ-ONLY)" -ForegroundColor Yellow
+    Write-Host (Get-AppText "        AUDIT MODE - Full system audit (READ-ONLY)" -Zh "        审计模式 - 完整系统审计（只读检查）") -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
-    Write-Host "  No changes will be made.`n" -ForegroundColor Gray
+    Write-Host (Get-AppText "  No changes will be made.`n" -Zh "  本次审计只读取系统配置并导出报告。`n") -ForegroundColor Gray
     $result = Invoke-VerifyMode -SuppressHeader
     $auditFile = Join-Path $script:backupDir "Audit_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
     if (-not (Test-Path $script:backupDir)) { New-Item -ItemType Directory -Path $script:backupDir -Force | Out-Null }
     try {
         $lines = @(
-            "Windows Printer Sharing Fix v$script:version - Audit Report",
-            "Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
-            "Computer: $env:COMPUTERNAME",
-            "OS: $script:productName Build $script:buildNumber (Bitness: $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }))",
-            "Result: $($result.OK) OK, $($result.FAIL) FAILED, $($result.MISSING) MISSING",
+            (Get-AppText "Windows Printer Sharing Fix v$script:version - Audit Report" -Zh "Windows 打印机共享修复工具 v$script:version - 审计报告"),
+            (Get-AppText "Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Zh "生成时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"),
+            (Get-AppText "Computer: $env:COMPUTERNAME" -Zh "计算机：$env:COMPUTERNAME"),
+            (Get-AppText "OS: $script:productName Build $script:buildNumber (Bitness: $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }))" -Zh "系统：$script:productName，内部版本 $script:buildNumber（$(if ([Environment]::Is64BitOperatingSystem) { '64 位' } else { '32 位' })）"),
+            (Get-AppText "Result: $($result.OK) OK, $($result.FAIL) FAILED, $($result.MISSING) MISSING" -Zh "结果：$($result.OK) 项正常，$($result.FAIL) 项不符，$($result.MISSING) 项缺失"),
             "",
-            "--- Registry & Service Snapshot ---"
+            (Get-AppText "--- Registry & Service Snapshot ---" -Zh "--- 注册表和服务快照 ---")
         )
         if ($result.Details) {
             foreach ($d in $result.Details) {
@@ -6054,64 +5874,64 @@ function Invoke-AuditMode {
             }
         }
         $lines += ""
-        $lines += "--- Summary Counts ---"
+        $lines += (Get-AppText "--- Summary Counts ---" -Zh "--- 汇总 ---")
         $lines += "OK = $($result.OK)"
         $lines += "FAIL = $($result.FAIL)"
         $lines += "MISSING = $($result.MISSING)"
         $lines += ""
-        $lines += "--- Installed Printers ---"
+        $lines += (Get-AppText "--- Installed Printers ---" -Zh "--- 已安装的打印机 ---")
         $printers = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue
         if ($printers) {
             foreach ($p in $printers) {
-                $lines += "Printer: $($p.Name) | Port: $($p.PortName) | Driver: $($p.DriverName) | Processor: $($p.PrintProcessor) | Shared: $($p.Shared) | ShareName: $($p.ShareName)"
+                $lines += (Get-AppText "Printer: $($p.Name) | Port: $($p.PortName) | Driver: $($p.DriverName) | Processor: $($p.PrintProcessor) | Shared: $($p.Shared) | ShareName: $($p.ShareName)" -Zh "打印机：$($p.Name) | 端口：$($p.PortName) | 驱动程序：$($p.DriverName) | 处理器：$($p.PrintProcessor) | 已共享：$($p.Shared) | 共享名：$($p.ShareName)")
             }
         } else {
-            $lines += "No local printers detected."
+            $lines += (Get-AppText "No local printers detected." -Zh "未检测到本地打印机。")
         }
         $lines += ""
-        $lines += "--- V3 Driver Framework Files in Spool ---"
+        $lines += (Get-AppText "--- V3 Driver Framework Files in Spool ---" -Zh "--- 打印后台处理目录中的 V3 驱动程序文件 ---")
         $v3Dir = Join-Path $env:WINDIR "System32\spool\drivers\x64\3"
         if (Test-Path $v3Dir) {
             $files = Get-ChildItem -Path $v3Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^(dll|exe)$' }
             foreach ($f in $files) {
                 $ver = (Get-ItemProperty $f.FullName -ErrorAction SilentlyContinue).VersionInfo.FileVersion
-                $lines += "$($f.Name) [Size: $($f.Length) bytes, Version: $ver]"
+                $lines += (Get-AppText "$($f.Name) [Size: $($f.Length) bytes, Version: $ver]" -Zh "$($f.Name) [大小：$($f.Length) 字节，版本：$ver]")
             }
         }
         $lines += ""
-        $lines += "--- Recent PrintService Event Log Errors ---"
+        $lines += (Get-AppText "--- Recent PrintService Event Log Errors ---" -Zh "--- 近期打印服务事件日志错误 ---")
         try {
             $evts = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Admin'; Level=2} -MaxEvents 5 -ErrorAction SilentlyContinue
             if ($evts) {
                 foreach ($e in $evts) {
-                    $lines += "[$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] EventID $($e.Id): $($e.Message -replace '`r`n',' ')"
+                    $lines += (Get-AppText "[$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] EventID $($e.Id): $($e.Message -replace '`r`n',' ')" -Zh "[$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))] 事件 ID $($e.Id)：$($e.Message -replace '`r`n',' ')")
                 }
             } else {
-                $lines += "No recent error events found in Microsoft-Windows-PrintService/Admin."
+                $lines += (Get-AppText "No recent error events found in Microsoft-Windows-PrintService/Admin." -Zh "在 Microsoft-Windows-PrintService/Admin 中未发现近期错误事件。")
             }
         } catch {
-            $lines += "PrintService/Admin event log unavailable."
+            $lines += (Get-AppText "PrintService/Admin event log unavailable." -Zh "无法读取 PrintService/Admin 事件日志。")
         }
 
         $lines | Out-File -FilePath $auditFile -Encoding UTF8
-        Write-Host "`n  [+] Audit report saved to: $auditFile" -ForegroundColor Green
-        Write-Host "  [i] Open the file to view detailed audit log." -ForegroundColor Cyan
+        Write-Host (Get-AppText "`n  [+] Audit report saved to: $auditFile" -Zh "`n  [+] 审计报告已保存到：$auditFile") -ForegroundColor Green
+        Write-Host (Get-AppText "  [i] Open the file to view detailed audit log." -Zh "  [i] 打开该文件查看详细审计日志。") -ForegroundColor Cyan
     } catch {
-        Write-Host "  [-] Failed to save audit report: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host (Get-AppText "  [-] Failed to save audit report: $($_.Exception.Message)" -Zh "  [-] 保存审计报告失败：$($_.Exception.Message)") -ForegroundColor Red
     }
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
-    if ($result.FAIL + $result.MISSING -gt 0) { Write-Host "`n  [!] Recommended: run AllFix ($execCmd -AllFix or Menu 1 -> 1) to repair $($result.FAIL + $result.MISSING) drift item(s)." -ForegroundColor Yellow }
+    if ($result.FAIL + $result.MISSING -gt 0) { Write-Host (Get-AppText "`n  [!] Recommended: run AllFix ($execCmd -AllFix or Menu 1 -> 1) to repair $($result.FAIL + $result.MISSING) drift item(s)." -Zh "`n  [!] 可运行 ALLFIX（$execCmd -AllFix 或菜单 1 -> 1）处理 $($result.FAIL + $result.MISSING) 项配置偏差。") -ForegroundColor Yellow }
     return $result
 }
 
 function Invoke-AnalyzeMode {
     Write-Host "`n  ======================================================================" -ForegroundColor Cyan
-    Write-Host "        ANALYZE MODE - In-Depth Forensic Drift Analysis (READ-ONLY)" -ForegroundColor Yellow
+    Write-Host (Get-AppText "        ANALYZE MODE - In-Depth Forensic Drift Analysis (READ-ONLY)" -Zh "        分析模式 - 深入分析配置偏差（只读）") -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
-    Write-Host "  Evaluating system drift across 5 core printer sharing subsystems...`n" -ForegroundColor Gray
+    Write-Host (Get-AppText "  Evaluating system drift across 5 core printer sharing subsystems...`n" -Zh "  正在检查五类核心打印机共享配置……`n") -ForegroundColor Gray
     $result = Invoke-VerifyMode -SuppressHeader
 
-    Write-Host "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -ForegroundColor Cyan
+    Write-Host (Get-AppText "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -Zh "`n  --- 配置检查结果 ---") -ForegroundColor Cyan
 
     # 1. Spooler Core & RPC Subsystem
     $rpcFail = $false
@@ -6121,9 +5941,9 @@ function Invoke-AnalyzeMode {
         if ($p11b -ne 0 -or $pPipe -ne 1) { $rpcFail = $true }
     } catch {}
     if ($rpcFail) {
-        Write-Host "  [!] Core Spooler RPC: DRIFT DETECTED - 0x0000011b Auth Privacy or Named Pipe protocols unaligned." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Core Spooler RPC: DRIFT DETECTED - 0x0000011b Auth Privacy or Named Pipe protocols unaligned." -Zh "  [!] 打印服务 RPC：发现配置偏差。请检查 0x0000011b 相关的 RPC 身份验证隐私和命名管道协议。") -ForegroundColor Yellow
     } else {
-        Write-Host "  [+] Core Spooler RPC: Optimal (0x11b bypassed, Named Pipes & TCP active)." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Core Spooler RPC: Optimal (0x11b bypassed, Named Pipes & TCP active)." -Zh "  [+] 打印服务 RPC：0x11b 相关配置、命名管道及 TCP 符合预期。") -ForegroundColor Green
     }
 
     # 2. Point & Print Policy Subsystem
@@ -6133,15 +5953,15 @@ function Invoke-AnalyzeMode {
         $inForest = (Get-ItemProperty $papKey -Name InForest -ErrorAction SilentlyContinue).InForest
         $trusted = (Get-ItemProperty $papKey -Name TrustedServers -ErrorAction SilentlyContinue).TrustedServers
         $pkgOnly = (Get-ItemProperty $papKey -Name PackagePointAndPrintOnly -ErrorAction SilentlyContinue).PackagePointAndPrintOnly
-        if ($inForest -eq 1) { $papDrift += "InForest=1 (restricts Point & Print to AD Forest; BLOCKS Workgroups with 0x00000006/0x57)" }
-        if ($trusted -eq 1)  { $papDrift += "TrustedServers=1 (wildcard *.* causes win32spl.dll parse exception 0x00000006)" }
-        if ($pkgOnly -eq 1)  { $papDrift += "PackagePointAndPrintOnly=1 (blocks Type 3 V3 print drivers like Epson LX-310)" }
+        if ($inForest -eq 1) { $papDrift += (Get-AppText "InForest=1 (restricts Point & Print to AD Forest; BLOCKS Workgroups with 0x00000006/0x57)" -Zh "InForest=1（指向和打印仅限 AD 林，工作组可能出现 0x00000006 / 0x57）") }
+        if ($trusted -eq 1)  { $papDrift += (Get-AppText "TrustedServers=1 (wildcard *.* causes win32spl.dll parse exception 0x00000006)" -Zh "TrustedServers=1（通配符 *.* 可能导致 win32spl.dll 解析失败，错误 0x00000006）") }
+        if ($pkgOnly -eq 1)  { $papDrift += (Get-AppText "PackagePointAndPrintOnly=1 (blocks Type 3 V3 print drivers like Epson LX-310)" -Zh "PackagePointAndPrintOnly=1（限制 Epson LX-310 等 V3 打印机驱动程序）") }
     } catch {}
     if ($papDrift.Count -gt 0) {
-        Write-Host "  [!] Point & Print Policies: RESTRICTIVE LOCK DETECTED" -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Point & Print Policies: RESTRICTIVE LOCK DETECTED" -Zh "  [!] 指向和打印：检测到限制性策略。") -ForegroundColor Yellow
         $papDrift | ForEach-Object { Write-Host "      - $_" -ForegroundColor Red }
     } else {
-        Write-Host "  [+] Point & Print Policies: Optimal (Workgroup & V3 drivers enabled, zero elevation prompts)." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Point & Print Policies: Optimal (Workgroup & V3 drivers enabled, zero elevation prompts)." -Zh "  [+] 指向和打印：允许工作组和 V3 驱动程序，且未要求提权确认。") -ForegroundColor Green
     }
 
     # 3. Handle & Driver Framework Subsystem (Error 0x00000006)
@@ -6165,7 +5985,7 @@ function Invoke-AnalyzeMode {
             $brokenHandleCount += $csrSrvCount
         }
         if ($brokenHandleCount -gt 0) {
-            $handleDrift += "$brokenHandleCount corrupted/split-brain network printer handle(s) (causes ERROR_INVALID_HANDLE 0x00000006)"
+            $handleDrift += (Get-AppText "$brokenHandleCount corrupted/split-brain network printer handle(s) (causes ERROR_INVALID_HANDLE 0x00000006)" -Zh "发现 $brokenHandleCount 个损坏或不一致的网络打印机句柄（可能导致 ERROR_INVALID_HANDLE 0x00000006）")
         }
         $isWin10 = ($script:buildNumber -lt 22000)
         $v3Dll = Join-Path $env:WINDIR "System32\spool\drivers\x64\3\UNIDRVUI.DLL"
@@ -6173,15 +5993,15 @@ function Invoke-AnalyzeMode {
             $dllBuild = 0
             try { $dllBuild = (Get-Item $v3Dll -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
             if ($dllBuild -ge 22000) {
-                $handleDrift += "Win11 UNIDRVUI.DLL (Build $dllBuild) detected on Win10 (calls non-existent RtlLogUnexpectedCodepath -> 0x06 / splwow64 crash)"
+                $handleDrift += (Get-AppText "Win11 UNIDRVUI.DLL (Build $dllBuild) detected on Win10 (calls non-existent RtlLogUnexpectedCodepath -> 0x06 / splwow64 crash)" -Zh "Windows 10 上检测到 Win11 版 UNIDRVUI.DLL（内部版本 $dllBuild），可能导致 0x06 或 splwow64 崩溃。")
             }
         }
     } catch {}
     if ($handleDrift.Count -gt 0) {
-        Write-Host "  [!] Handle & Driver Framework: REGRESSION / GHOST HANDLES DETECTED" -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Handle & Driver Framework: REGRESSION / GHOST HANDLES DETECTED" -Zh "  [!] 打印句柄及驱动程序框架：发现不兼容文件或残留句柄。") -ForegroundColor Yellow
         $handleDrift | ForEach-Object { Write-Host "      - $_" -ForegroundColor Red }
     } else {
-        Write-Host "  [+] Handle & Driver Framework: Healthy (Zero stale ghost handles, V3 framework DLLs aligned)." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Handle & Driver Framework: Healthy (Zero stale ghost handles, V3 framework DLLs aligned)." -Zh "  [+] 打印句柄及驱动程序框架：未发现残留句柄，V3 DLL 符合预期。") -ForegroundColor Green
     }
 
     # 4. SMB & Network Security Subsystem
@@ -6190,38 +6010,38 @@ function Invoke-AnalyzeMode {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
         $pubNets = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' }).Count
-        if ($clientSign -eq 1) { $smbDrift += "SMB Client Signing is required (blocks Win 11 connection to NAS / legacy print hosts)" }
-        if ($guestAuth -eq 0)  { $smbDrift += "Insecure Guest Auth is disabled (blocks guest print sharing)" }
-        if ($pubNets -gt 0)    { $smbDrift += "$pubNets network profile(s) set to Public (Firewall blocks incoming printer discovery)" }
+        if ($clientSign -eq 1) { $smbDrift += (Get-AppText "SMB Client Signing is required (blocks Win 11 connection to NAS / legacy print hosts)" -Zh "客户端强制要求 SMB 签名（可能阻止 Windows 11 连接 NAS 或旧版打印主机）") }
+        if ($guestAuth -eq 0)  { $smbDrift += (Get-AppText "Insecure Guest Auth is disabled (blocks guest print sharing)" -Zh "未启用不安全的来宾身份验证（可能阻止来宾访问打印机共享）") }
+        if ($pubNets -gt 0)    { $smbDrift += (Get-AppText "$pubNets network profile(s) set to Public (Firewall blocks incoming printer discovery)" -Zh "有 $pubNets 个网络配置文件设为公用（防火墙可能阻止打印机发现）") }
     } catch {}
     if ($smbDrift.Count -gt 0) {
-        Write-Host "  [!] Network & SMB Security: CONNECTIVITY BLOCKERS DETECTED" -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [!] Network & SMB Security: CONNECTIVITY BLOCKERS DETECTED" -Zh "  [!] 网络及 SMB：发现可能影响连接的配置。") -ForegroundColor Yellow
         $smbDrift | ForEach-Object { Write-Host "      - $_" -ForegroundColor Red }
     } else {
-        Write-Host "  [+] Network & SMB Security: Optimal (SMB Signing off, Guest allowed, Private profile active)." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] Network & SMB Security: Optimal (SMB Signing off, Guest allowed, Private profile active)." -Zh "  [+] 网络及 SMB：签名、来宾访问及专用网络配置符合预期。") -ForegroundColor Green
     }
 
-    Write-Host "`n  --- TARGETED ACTION PLAN ---" -ForegroundColor Cyan
+    Write-Host (Get-AppText "`n  --- TARGETED ACTION PLAN ---" -Zh "`n  --- 建议操作 ---") -ForegroundColor Cyan
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
     if ($result.FAIL + $result.MISSING -eq 0) {
-        Write-Host "  [+] All fix values and protocols are correctly applied. System is fully operational." -ForegroundColor Green
+        Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green
     } else {
-        Write-Host "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve all $($result.FAIL + $result.MISSING) drift items." -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve all $($result.FAIL + $result.MISSING) drift items." -Zh "  [->] 常规修复：运行 ALLFIX（$execCmd -AllFix 或菜单 [1] -> [1]），处理 $($result.FAIL + $result.MISSING) 项偏差。") -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
-            Write-Host "  [->] 0x00000006 Fix: Run Menu [1] -> [4] (Client Workstation Role) to restore clean V3 DLLs & purge stale DEVMODEs." -ForegroundColor Yellow
+            Write-Host (Get-AppText "  [->] 0x00000006 Fix: Run Menu [1] -> [4] (Client Workstation Role) to restore clean V3 DLLs & purge stale DEVMODEs." -Zh "  [->] 0x00000006：使用菜单 [1] -> [4] 优化客户端，修复 V3 DLL 并清理残留的 DEVMODE。") -ForegroundColor Yellow
         }
-        Write-Host "  [->] Permanent Bypass: If 0x709 or 0x06 recurs, run Menu [7] -> [1] (Map Local Port UNC)." -ForegroundColor Yellow
-        Write-Host "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -ForegroundColor Yellow
-        Write-Host "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -ForegroundColor Cyan
+        Write-Host (Get-AppText "  [->] Permanent Bypass: If 0x709 or 0x06 recurs, run Menu [7] -> [1] (Map Local Port UNC)." -Zh "  [->] 若 0x709 或 0x06 再次出现，可通过菜单 [7] -> [1] 映射本地 UNC 端口。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -Zh "  [->] 在连接打印机的主机上通过菜单 [1] -> [3] 优化打印服务器。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -Zh "  [->] 修复后重新启动，再运行 $execCmd -Verify 确认设置已生效。") -ForegroundColor Cyan
     }
     return $result
 }
 
 function Invoke-PlanMode {
     Write-Host "`n  ======================================================================" -ForegroundColor Cyan
-    Write-Host "        PLAN MODE - Dry-run simulation of AllFix (NO CHANGES WILL BE MADE)" -ForegroundColor Yellow
+    Write-Host (Get-AppText "        PLAN MODE - Dry-run simulation of AllFix (NO CHANGES WILL BE MADE)" -Zh "        计划模式 - 预演 ALLFIX（只读）") -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
-    Write-Host "  Simulating AllFix registry configurations & policy alignment...`n" -ForegroundColor Gray
+    Write-Host (Get-AppText "  Simulating AllFix registry configurations & policy alignment...`n" -Zh "  正在预演 ALLFIX 的注册表和策略更改……`n") -ForegroundColor Gray
 
     $script:PlanOkCount = 0
     $script:PlanChangeCount = 0
@@ -6281,14 +6101,15 @@ function Invoke-PlanMode {
     }
 
     Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host ("  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
-    Write-Host "  (Zero modifications were made to this system - Plan is 100% read-only)" -ForegroundColor Gray
+    Write-Host ((Get-AppText "  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -Zh "  预演结果：{0} 项符合预期，计划更改 {1} 项") -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
+    Write-Host (Get-AppText "  (Zero modifications were made to this system - Plan is 100% read-only)" -Zh "  本次预演未修改任何系统设置。") -ForegroundColor Gray
     Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
 
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
-    Write-Host "`n  [i] To execute this plan, run: $execCmd -Debug" -ForegroundColor Cyan
-    Write-Host "  [i] Or unattended: $execCmd -AllFix" -ForegroundColor Cyan
-    Write-Host "  [i] Or from the menu: [1] -> [1] (AllFix Core)`n" -ForegroundColor Cyan
+    $debugSwitch = if ($script:isExe) { "-VerboseMode" } else { "-Debug" }
+    Write-Host (Get-AppText "`n  [i] To execute this plan, run: $execCmd $debugSwitch" -Zh "`n  [i] 实施修复并查看调试输出：$execCmd $debugSwitch") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [i] Or unattended: $execCmd -AllFix" -Zh "  [i] 无人值守修复：$execCmd -AllFix") -ForegroundColor Cyan
+    Write-Host (Get-AppText "  [i] Or from the menu: [1] -> [1] (AllFix Core)`n" -Zh "  [i] 也可选择菜单 [1] -> [1]（ALLFIX）。`n") -ForegroundColor Cyan
 }
 
 # ============================================================
@@ -6367,8 +6188,8 @@ if ($script:skipInteractiveLoop -ne $true) {
         }
 
         if ($choice -match '^(0|exit|keluar|quit)$') {
-            Write-Log $(if ($script:lang -eq "EN") { "Application Terminated by User." } else { "Aplikasi Dihentikan oleh Pengguna." }) -Type "INFO"
-            Write-Host $(if ($script:lang -eq "EN") { "`n  [*] Thank you for using Windows Printer Sharing Fix.`n" } else { "`n  [*] Terima kasih telah menggunakan Windows Printer Sharing Fix.`n" }) -ForegroundColor Green
+            Write-Log (Get-AppText "Application Terminated by User." "Aplikasi Dihentikan oleh Pengguna." "用户退出了应用。") -Type "INFO"
+            Write-Host (Get-AppText "`n  [*] Thank you for using Windows Printer Sharing Fix.`n" "`n  [*] Terima kasih telah menggunakan Windows Printer Sharing Fix.`n" "`n  [*] 感谢使用 Windows 打印机共享修复工具。`n") -ForegroundColor Green
             exit
         }
 
@@ -6421,7 +6242,7 @@ if ($script:skipInteractiveLoop -ne $true) {
                     Pause-User
                 }
                 else {
-                    $errChoice = if ($script:lang -eq "EN") { "`n  [-] Unrecognized choice '$choice'. Enter a number (1-9), [L] for language, or 0 to exit." } else { "`n  [-] Pilihan menu '$choice' tidak dikenali. Masukkan angka 1-9, [L] ganti bahasa, atau 0." }
+                    $errChoice = (Get-AppText "`n  [-] Unrecognized choice '$choice'. Enter a number (1-9), [L] for language, or 0 to exit." "`n  [-] Pilihan menu '$choice' tidak dikenali. Masukkan angka 1-9, [L] ganti bahasa, atau 0." "`n  [-] 无法识别「$choice」。请输入 1–9、L 切换语言，或 0 退出。")
                     Write-Host $errChoice -ForegroundColor Red
                     Start-Sleep -Milliseconds 1200
                 }

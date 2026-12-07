@@ -55,11 +55,13 @@ try {
     Write-Host "`nCompilation Successful!" -ForegroundColor Green
     Write-Host "EXE file generated at: $OutputFile" -ForegroundColor Cyan
     
-    $docSource = Join-Path $ProjectRoot "docs\documentation.html"
-    $docDest = Join-Path $OutputDir "documentation.html"
-    if (Test-Path $docSource) {
-        Copy-Item $docSource $docDest -Force
-        Write-Host "Documentation bundled: $docDest" -ForegroundColor Green
+    foreach ($docName in @('documentation.html', 'documentation.zh-CN.html')) {
+        $docSource = Join-Path $ProjectRoot "docs\$docName"
+        $docDest = Join-Path $OutputDir $docName
+        if (Test-Path $docSource) {
+            Copy-Item $docSource $docDest -Force
+            Write-Host "Documentation bundled: $docDest" -ForegroundColor Green
+        }
     }
     
     $assetScript = Join-Path $PSScriptRoot "Generate-ShowcaseAssets.ps1"
