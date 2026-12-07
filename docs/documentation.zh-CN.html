@@ -91,7 +91,7 @@
         <li>确认打印机已开机、主机能本地打印，且客户端可访问共享主机。可用菜单 <kbd>8 → 5</kbd> 测试连接和端口，用 <kbd>8 → 6</kbd> 检查打印事件日志。</li>
         <li>先运行 <code>-Verify</code> 或 <code>-Analyze</code>。如需了解 ALLFIX 计划调整哪些配置，用 <code>-Plan</code> 预览。</li>
         <li>执行修复前，用 <kbd>8 → 1</kbd> 或模块 <kbd>64</kbd> 备份打印和网络相关的注册表项。如需回滚注册表设置，用 <kbd>8 → 2</kbd> 或模块 <kbd>65</kbd>。备份和报告保存在 <code>C:\WindowsPrinterSharingFixBackup</code>。</li>
-        <li>根据错误代码选择修复，或按电脑角色使用对应方案。共享打印机所在的电脑使用 <kbd>1 → 3</kbd>，连接共享打印机的电脑使用 <kbd>1 → 4</kbd>。ALLFIX 和部分模块会调整网络共享、身份验证及安全策略。</li>
+        <li>根据错误代码选择修复，或按电脑角色使用对应方案。共享打印机所在的电脑使用 <kbd>1 → 3</kbd>，连接共享打印机的电脑使用 <kbd>1 → 4</kbd>。ALLFIX 和部分模块会调整网络共享、身份验证及安全策略。自动修复仅检查共享名，改名需通过模块 <kbd>53</kbd> 查看建议并确认。改名可能使客户端现有的 UNC 路径失效。</li>
         <li>按提示完成操作，重新连接共享打印机并打印测试页。若问题仍在，可用 <kbd>8 → 12</kbd> 查看修复日志，或用 <kbd>8 → 7</kbd> 生成 HTML 诊断报告。</li>
       </ol>
     </section>
@@ -158,7 +158,7 @@
           <tr><th scope="row"><code>-Diagnose</code></th><td>生成并打开 <code>C:\WindowsPrinterSharingFixBackup\Report.html</code>。</td></tr>
           <tr><th scope="row"><code>-AllFix</code></th><td>执行 ALLFIX 综合修复。</td></tr>
           <tr><th scope="row"><code>-ExtremePath</code></th><td>执行面向较新 Windows 11 版本的专项修复。</td></tr>
-          <tr><th scope="row"><code>-Debug</code></th><td>在命令行单独使用时执行 ALLFIX，并显示注册表写入后的核验信息。</td></tr>
+          <tr><th scope="row"><code>-Debug</code></th><td>在命令行单独使用时执行 ALLFIX，并显示注册表写入后的核验信息。使用 EXE 时请传入 <code>-VerboseMode</code>。</td></tr>
           <tr><th scope="row"><code>-SilentAllFix</code> / <code>-nuke</code></th><td>静默执行 ALLFIX，完成后自动重启电脑。</td></tr>
         </tbody>
       </table>

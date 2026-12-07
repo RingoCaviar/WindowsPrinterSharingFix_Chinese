@@ -23,6 +23,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\WindowsPrinterShar
 3. 按错误代码或设备角色选择修复。共享打印机所在的电脑使用主机方案（`1 → 3`），通过网络连接打印机的电脑使用客户端方案（`1 → 4`）。ALLFIX 和部分模块会更改服务、共享、身份验证或安全策略。
 4. 根据屏幕提示完成修复，重新连接共享打印机并打印测试页。需要核对配置时再次运行 `-Verify`。
 
+ALLFIX、Windows 11 深度修复和主机方案仅检查打印机共享名。需要改名时，在主菜单输入 `53`（菜单 `5 → 9`），查看当前名称和建议名称后确认。改名可能使客户端现有的 UNC 路径失效。
+
 | 情形 | 菜单或模块 |
 | --- | --- |
 | `0x0000011b`，RPC 身份验证相关错误 | `01` |
@@ -44,6 +46,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\WindowsPrinterShar
 ```
 
 将示例中的 `-Verify` 替换为所需模式。`-NoPause` 跳过执行后的常规暂停。
+
+中文诊断保留 `[OK]`、`[FAIL]`、`[MISSING]` 及英文格式的结果汇总，供自动化读取。若监控脚本依赖英文的项目名称或整段输出，请在命令中显式传入 `-Language EN`。
 
 | 参数 | 用途 |
 | --- | --- |

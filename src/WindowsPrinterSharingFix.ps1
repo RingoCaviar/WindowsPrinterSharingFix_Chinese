@@ -1269,10 +1269,13 @@ function Open-Firewall {
     Write-Log (Get-AppText "Opening Firewall for File & Printer Sharing..." -Zh "正在设置防火墙以允许文件和打印机共享…") -Type "INFO" -NoConsole
     try {
         Enable-NetFirewallRule -Group "@FirewallAPI.dll,-28502" -ErrorAction SilentlyContinue | Out-Null
-        Enable-NetFirewallRule -Group "@FirewallAPI.dll,-32752" -ErrorAction SilentlyContinue | Out-Null
         Enable-NetFirewallRule -Group "@FirewallAPI.dll,-28509" -ErrorAction SilentlyContinue | Out-Null
         Enable-NetFirewallRule -DisplayGroup "*File*Printer*" -ErrorAction SilentlyContinue | Out-Null
-        Enable-NetFirewallRule -DisplayGroup "*Network Discovery*" -ErrorAction SilentlyContinue | Out-Null
+
+        # Use the invariant Network Discovery group and preserve the policy for rules that include Public.
+        Get-NetFirewallRule -Group "@FirewallAPI.dll,-32752" -ErrorAction SilentlyContinue |
+            Where-Object { [string]$_.Profile -in @("Domain", "Private", "Domain, Private") } |
+            Enable-NetFirewallRule -ErrorAction SilentlyContinue | Out-Null
 
         Write-Log (Get-AppText "Firewall ports opened." -Zh "防火墙端口已开放。") -Type "SUCCESS" -NoConsole
         Write-Host (Get-AppText "  [+] Windows Defender Firewall configured to permit Sharing." -Zh "  [+] Windows Defender 防火墙已配置为允许共享。") -ForegroundColor Green
@@ -1496,10 +1499,11 @@ function Add-Credential {
 
 function Clean-Credential {
     Write-Host (Get-AppText "`n  PURGE STALE WINDOWS CREDENTIALS" -Zh "`n  清除旧的 Windows 凭据")
-    & cmdkey /list | Select-String -Pattern '^\s*(?:Target|目标)\s*[:：]' | ForEach-Object { Write-Host "  $_" -ForegroundColor Cyan }
+    $targetPrefix = '^\s*(?:Target|目标)\s*[:：]\s*'
+    & cmdkey /list | Select-String -Pattern $targetPrefix | ForEach-Object { Write-Host "  $_" -ForegroundColor Cyan }
     $del = Read-Host (Get-AppText "`n  [?] Enter Target to purge (Leave blank to cancel)" -Zh "`n  [?] 输入要清除的凭据目标（留空取消）")
+    $del = (([string]$del) -replace $targetPrefix, '').Trim()
     if ($del) {
-        $del = $del -replace '(?i)^\s*Target:\s*', ''
         try {
             $proc = Start-Process -FilePath "cmdkey.exe" -ArgumentList "/delete:`"$del`"" -WindowStyle Hidden -Wait -PassThru
             if ($proc.ExitCode -eq 0) {
@@ -1761,6 +1765,31 @@ function Get-LANActiveHosts {
     return ($hosts | Select-Object -Unique)
 }
 
+function ConvertFrom-NetViewPrinterShare {
+    param(
+        [string]$Output,
+        [string]$HostName
+    )
+
+    foreach ($line in $Output -split "`r?`n") {
+        # A padded type column lets the share name contain spaces. Accept compact rows for single-word names.
+        if ($line -notmatch '^\s*(?<ShareName>\S.*?)\s{2,}(?<Type>Print|Disk|Comm|IPC|打印(?:机)?|磁盘|通信|通讯)(?=\s|$)(?<Comment>.*)$' -and
+            $line -notmatch '^\s*(?<ShareName>\S+)\s+(?<Type>Print|打印(?:机)?)(?=\s|$)(?<Comment>.*)$') { continue }
+        if ($Matches.Type -notin @('Print', '打印', '打印机')) { continue }
+
+        $shareName = $Matches.ShareName
+        $comment = $Matches.Comment.Trim()
+        [PSCustomObject]@{
+            Name      = if ($comment) { $comment } else { $shareName }
+            ShareName = $shareName
+            UNCPath   = "\\$HostName\$shareName"
+            Status    = "Online"
+            Port      = "SMB:445"
+            Host      = $HostName
+        }
+    }
+}
+
 function Find-RemoteSharedPrinters {
     param(
         [Parameter(Mandatory=$true)][string]$TargetHost,
@@ -1819,22 +1848,7 @@ function Find-RemoteSharedPrinters {
             $proc = [System.Diagnostics.Process]::Start($psi)
             $finished = $proc.WaitForExit($TimeoutMs)
             if ($finished) {
-                $out = $proc.StandardOutput.ReadToEnd()
-                $lines = $out -split "`r?`n"
-                foreach ($line in $lines) {
-                    if ($line -match '^\s*([^\s]+)\s+Print\b(.*)$') {
-                        $sName = $Matches[1].Trim()
-                        $comment = $Matches[2].Trim()
-                        $results += [PSCustomObject]@{
-                            Name      = if ($comment) { $comment } else { $sName }
-                            ShareName = $sName
-                            UNCPath   = "\\$cleanHost\$sName"
-                            Status    = "Online"
-                            Port      = "SMB:445"
-                            Host      = $cleanHost
-                        }
-                    }
-                }
+                $results += @(ConvertFrom-NetViewPrinterShare -Output $proc.StandardOutput.ReadToEnd() -HostName $cleanHost)
             } else {
                 try { $proc.Kill() } catch {}
             }
@@ -3611,37 +3625,63 @@ function Force-DefaultPrinterRegistry {
 }
 
 function Sanitize-PrinterShareName {
-    param([switch]$NoBanner)
-    Write-Log (Get-AppText "Scanning for unsanitary printer share names..." -Zh "正在检查打印机共享名是否包含不合规字符…") -Type "INFO" -NoConsole
+    param([switch]$NoBanner, [switch]$ReportOnly)
+    $inspectOnly = $ReportOnly -or $script:NoPause -or $script:IsReadOnlyMode
+    Write-Log (Get-AppText "Checking printer share names..." "Memeriksa nama berbagi printer..." "正在检查打印机共享名…") -Type "INFO" -NoConsole
     if (-not $NoBanner) {
         Write-Host "`n  ======================================================================"
-        Write-Host (Get-AppText "               AUTO-SANITIZE PRINTER SHARE NAME" -Zh "               自动规范打印机共享名")
+        Write-Host (Get-AppText "               REVIEW PRINTER SHARE NAMES" "               PERIKSA NAMA BERBAGI PRINTER" "               检查打印机共享名")
         Write-Host "  ======================================================================"
     }
     try {
-        $shared = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Shared -eq $true }
+        $shared = @(Get-Printer -ErrorAction Stop | Where-Object { $_.Shared -eq $true })
         if (-not $shared) { Write-Host (Get-AppText "  [+] No shared printers found." -Zh "  [+] 未找到共享打印机。") -ForegroundColor Yellow; return }
+
+        # SMB share names accept Unicode and spaces. Replace only forbidden name characters.
+        $forbidden = '[\x00-\x1F"\\/\[\]:|<>+=;,?*]'
+        $usedNames = @($shared.ShareName)
         $fixed = 0
         foreach ($p in $shared) {
-            $original = $p.ShareName
-            $clean = $original -replace '[^a-zA-Z0-9_\-\.]', '_' -replace '__+', '_' -replace '^_|_$', ''
-            if ($clean -ne $original) {
-                Write-Host "  [!] $original -> $clean" -ForegroundColor Yellow
-                Set-Printer -Name $p.Name -ShareName $clean -ErrorAction SilentlyContinue
+            $original = [string]$p.ShareName
+            $nameWithoutForbiddenCharacters = $original -replace $forbidden, ''
+            if ([string]::IsNullOrWhiteSpace($nameWithoutForbiddenCharacters) -or $nameWithoutForbiddenCharacters -match '^[.\s]+$' -or $original.Length -gt 80) {
+                Write-Host (Get-AppText "  [!] Printer '$($p.Name)' needs a new share name chosen manually." "  [!] Pilih nama berbagi baru secara manual untuk printer '$($p.Name)'." "  [!] 请为打印机「$($p.Name)」手动选择新的共享名。") -ForegroundColor Yellow
+                continue
+            }
+
+            $proposed = $original -replace $forbidden, '_'
+            if ($proposed -ceq $original) {
+                Write-Host (Get-AppText "  [+] $original (valid share name)" "  [+] $original (nama berbagi valid)" "  [+] $original（名称合规）") -ForegroundColor Green
+                continue
+            }
+            if ($usedNames -contains $proposed) {
+                Write-Host (Get-AppText "  [!] Share name '$proposed' is already in use. Skipping '$original'." "  [!] Nama berbagi '$proposed' sudah dipakai. Melewati '$original'." "  [!] 共享名「$proposed」已被使用，跳过「$original」。") -ForegroundColor Yellow
+                continue
+            }
+            if ($inspectOnly) {
+                Write-Host (Get-AppText "  [i] Suggested share name: '$original' -> '$proposed'." "  [i] Saran nama berbagi: '$original' -> '$proposed'." "  [i] 建议的共享名：$original -> $proposed。") -ForegroundColor Yellow
+                continue
+            }
+
+            $confirm = Read-Host (Get-AppText "  [?] Rename '$original' to '$proposed'? Existing UNC connections may need to be updated. (Y/N)" "  [?] Ubah '$original' menjadi '$proposed'? Koneksi UNC yang ada mungkin perlu diperbarui. (Y/N)" "  [?] 将「$original」改为「$proposed」？现有 UNC 连接可能需要更新。（Y/N）")
+            if ($confirm -notmatch '^\s*y\s*$') { continue }
+
+            try {
+                $smbNames = (Get-CimInstance -ClassName Win32_Share -ErrorAction Stop).Name
+                if ($smbNames -contains $proposed) {
+                    Write-Host (Get-AppText "  [!] Share name '$proposed' is already in use. Skipping '$original'." "  [!] Nama berbagi '$proposed' sudah dipakai. Melewati '$original'." "  [!] 共享名「$proposed」已被使用，跳过「$original」。") -ForegroundColor Yellow
+                    continue
+                }
+                Set-Printer -InputObject $p -ShareName $proposed -ErrorAction Stop
+                $usedNames += $proposed
                 $fixed++
+            } catch {
+                Write-Log (Get-AppText "Could not rename '$original': $($_.Exception.Message)" "Gagal mengubah nama '$original': $($_.Exception.Message)" "修改共享名「$original」失败：$($_.Exception.Message)") -Type "ERROR"
             }
-            else {
-                Write-Host (Get-AppText "  [+] $original (clean)" -Zh "  [+] $original（名称合规）") -ForegroundColor Green
-            }
         }
-        if ($fixed -gt 0) {
-            Write-Log (Get-AppText "Sanitized $fixed printer share names." -Zh "已规范 $fixed 个打印机共享名。") -Type "SUCCESS" -NoConsole
-            Write-Host (Get-AppText "`n  [+] $fixed share name(s) sanitized." -Zh "`n  [+] 已规范 $fixed 个共享名。") -ForegroundColor Green
-        }
-        else {
-            Write-Host (Get-AppText "`n  [+] All share names are already clean." -Zh "`n  [+] 所有共享名均已合规。") -ForegroundColor Green
-            Write-Log (Get-AppText "All share names clean." -Zh "所有共享名均合规。") -Type "SUCCESS" -NoConsole
-        }
+
+        $summary = Get-AppText "Updated $fixed printer share name(s)." "$fixed nama berbagi printer diperbarui." "已修改 $fixed 个打印机共享名。"
+        Write-Log $summary -Type "INFO"
     }
     catch { Write-Log (Get-AppText "Share name sanitization failed: $($_.Exception.Message)" -Zh "规范打印机共享名失败：$($_.Exception.Message)") -Type "ERROR" }
 }
@@ -3824,7 +3864,7 @@ function Parse-PrintEventLog {
                         $suggestion = (Get-AppText "Host unreachable. Verify Host IP/Power, then Execute [14] Open Firewall." -Zh "无法连接主机。请检查主机 IP 和电源，然后用 [14] 配置防火墙。")
                     }
                     else {
-                        $suggestion = (Get-AppText "Spooler/Driver crash. Execute [06] or [37] Force Purge Print Queue." -Zh "打印后台处理服务或驱动程序崩溃。请使用 [06] 重置打印后台处理服务，或用 [37] 清除打印队列。")
+                        $suggestion = (Get-AppText "Check the Print Spooler and print queue. Use module [31] if you need to reset the service and clear the queue." "Periksa Print Spooler dan antrean cetak. Gunakan modul [31] jika perlu mereset layanan dan mengosongkan antrean." "请检查打印后台处理服务和打印队列。如需重置服务并清除队列，请使用模块 [31]。")
                     }
                 }
                 elseif ($resolutionMap.ContainsKey($evt.Id.ToString())) {
@@ -3968,8 +4008,8 @@ function Fix-HostServerRole {
     Write-Host (Get-AppText "  [*] [8/10] Disabling SMB Server Security Signing Enforcement..." "  [*] [8/10] Mematikan Wajib SMB Server Signing..." "  [*] [8/10] 正在关闭 SMB 服务端的强制签名…") -ForegroundColor Cyan
     Fix-SMBSigning
 
-    Write-Host (Get-AppText "  [*] [9/10] Sanitizing Printer Share Names (Removing illegal characters & spaces)..." "  [*] [9/10] Merapikan Nama Share Printer dari Spasi & Karakter Ilegal..." "  [*] [9/10] 正在规范打印机共享名，移除非法字符和空格…") -ForegroundColor Cyan
-    Sanitize-PrinterShareName -NoBanner
+    Write-Host (Get-AppText "  [*] [9/10] Checking printer share names..." "  [*] [9/10] Memeriksa nama berbagi printer..." "  [*] [9/10] 正在检查打印机共享名…") -ForegroundColor Cyan
+    Sanitize-PrinterShareName -NoBanner -ReportOnly
 
     Write-Host (Get-AppText "  [*] [10/10] Configuring Native Spooler Crash Recovery (2s SCM) & Restarting Spooler..." "  [*] [10/10] Memasang Pemulihan Otomatis Crash Spooler (2s SCM) & Restart Spooler..." "  [*] [10/10] 正在配置故障自动恢复（Windows 服务控制管理器延迟 2 秒），并重启打印后台处理服务…") -ForegroundColor Cyan
     Set-SpoolerRecovery
@@ -4337,8 +4377,8 @@ function AllFix-Core {
     Write-Host (Get-AppText "  [*] [47/50] Enforcing Spooler Remote RPC Endpoint Policy..." "  [*] [47/50] Mengizinkan Kebijakan Endpoint RPC Jarak Jauh Spooler..." "  [*] [47/50] 正在配置打印服务的远程 RPC 终结点策略……") -ForegroundColor Cyan
     Fix-RemoteSpoolerRpcEndpoint
 
-    Write-Host (Get-AppText "  [*] [48/50] Sanitizing Printer Share Names (Removing illegal characters)..." "  [*] [48/50] Merapikan Nama Share Printer dari Karakter Ilegal..." "  [*] [48/50] 正在清理打印机共享名称中的无效字符……") -ForegroundColor Cyan
-    Sanitize-PrinterShareName -NoBanner
+    Write-Host (Get-AppText "  [*] [48/50] Checking printer share names..." "  [*] [48/50] Memeriksa nama berbagi printer..." "  [*] [48/50] 正在检查打印机共享名…") -ForegroundColor Cyan
+    Sanitize-PrinterShareName -NoBanner -ReportOnly
 
     Write-Host (Get-AppText "  [*] [49/50] Deploying Post-Update Auto-Reapply Scheduled Task..." "  [*] [49/50] Memasang Tugas Pemulihan Otomatis Paska Update Windows..." "  [*] [49/50] 正在创建更新后重新应用设置的计划任务……") -ForegroundColor Cyan
     Set-PostPatchTuesdayTask
@@ -4468,7 +4508,7 @@ function Extreme-25H2 {
     Fix-V4ClassDriver -NoBanner
     Fix-RemoteSpoolerRpcEndpoint
     Fix-NullSessionPipes
-    Sanitize-PrinterShareName -NoBanner
+    Sanitize-PrinterShareName -NoBanner -ReportOnly
 
     try {
         $wppKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP"
@@ -4586,7 +4626,7 @@ function Show-Help {
         '50' = @("Kunci Printer Default Permanen", "Mematikan fitur Windows yang mengubah printer default secara otomatis berdasarkan lokasi.", "Printer default sering berubah sendiri tanpa izin.")
         '51' = @("Paksa Setel Printer Default via Registri", "Menetapkan printer default langsung melalui kunci registri pengguna saat ini (HKCU).", "Gagal menetapkan printer default melalui menu Settings Windows.")
         '52' = @("Perbaiki Pengalihan Printer pada Remote Desktop (RDP)", "Mengaktifkan pengalihan printer lokal pada registri Terminal Services RDP.", "Saat login ke RDP, printer kantor lokal tidak muncul di sesi remote.")
-        '53' = @("Rapikan Nama Share Printer dari Karakter Ilegal", "Memindai nama share printer dan mengganti spasi atau simbol terlarang dengan tanda hubung.", "Komputer lain gagal terhubung karena nama printer share terlalu panjang atau berkarakter aneh.")
+        '53' = @("Periksa nama berbagi printer", "Menampilkan saran pengganti karakter terlarang dan meminta konfirmasi sebelum mengubah nama.", "Gunakan jika klien gagal terhubung karena karakter terlarang pada nama berbagi.")
         '54' = @("Longgarkan Proteksi Keamanan LSA (Legacy Auth)", "Menonaktifkan RunAsPPL pada registri LSA agar otentikasi sharing lawas diizinkan.", "Gagal login sharing printer akibat proteksi LSA Windows 11 yang terlalu ketat.")
         '55' = @("Bypass Blokir Driver oleh Smart App Control (SAC)", "Menyesuaikan kebijakan VerifiedAndReputablePolicyState.", "Windows 11 memblokir penginstalan driver printer pihak ketiga.")
         '56' = @("Bypass Pembatasan Driver Point and Print (Elevation Override)", "Menerapkan wildcard (*) pada ServerList dan melewati proteksi PrintNightmare.", "Muncul pesan 'Check Printer Name' atau 'Access Denied' saat mengunduh driver dari host.")
@@ -4679,7 +4719,7 @@ function Show-Help {
         '50' = @("Lock Default Printer Permanently", "Disables Windows automatic default printer management based on network.", "Default printer unexpectedly switches on its own.")
         '51' = @("Force Default Printer via Registry", "Assigns default printer directly in current user registry hive (HKCU).", "Fails to set default printer through standard Settings GUI.")
         '52' = @("Fix Printer Redirection on Remote Desktop (RDP)", "Enables local printer redirection in Terminal Services RDP client registry.", "Office local printer does not appear inside remote desktop sessions.")
-        '53' = @("Sanitize Printer Share Names (Strip Illegal Characters)", "Scans shared names and replaces spaces and illegal symbols with hyphens.", "Clients fail to connect because share name exceeds limits or has bad characters.")
+        '53' = @("Review Printer Share Names", "Suggests replacements for forbidden characters and asks for confirmation before renaming.", "Use when forbidden characters in a share name prevent clients from connecting.")
         '54' = @("Relax Strict LSA Security Protection (Legacy Auth)", "Disables RunAsPPL on LSA registry to permit legacy sharing authentication.", "Windows 11 strict LSA policies block non-domain printer sharing logins.")
         '55' = @("Bypass Driver Block by Smart App Control (SAC)", "Adjusts VerifiedAndReputablePolicyState configuration.", "Windows 11 blocks installation of uncertified third-party printer drivers.")
         '56' = @("Bypass Point and Print Restrictions (Elevation Override)", "Sets wildcard (*) on ServerList and overrides PrintNightmare admin prompts.", "Displays 'Check Printer Name' or 'Access Denied' downloading drivers from host.")
@@ -4772,7 +4812,7 @@ function Show-Help {
         '50' = @("锁定默认打印机", "关闭 Windows 自动管理默认打印机的设置。", "系统自动更换默认打印机。")
         '51' = @("通过注册表设置默认打印机", "在当前用户的打印设置中指定默认打印机。", "通过系统设置指定默认打印机失败。")
         '52' = @("修复远程桌面打印机重定向", "调整 RDP 打印机重定向设置。", "远程桌面会话中看不到本地打印机。")
-        '53' = @("清理打印机共享名称", "替换共享名称中的空格或无效字符。", "共享名称引起客户端连接失败。")
+        '53' = @("检查打印机共享名", "预览无效字符的替换结果，确认后才修改共享名。", "共享名中的无效字符导致客户端无法连接时。")
         '54' = @("调整 LSA 保护", "调整 LSA 注册表中的 RunAsPPL 设置。", "排查旧版打印共享的身份验证兼容性。")
         '55' = @("调整智能应用控制（SAC）", "调整驱动程序安装相关的 Windows 应用控制策略。", "Windows 11 阻止安装第三方打印驱动程序。")
         '56' = @("调整指向和打印策略", "调整共享打印驱动程序下载和安装的提权限制。", "从主机获取驱动程序时提示拒绝访问。")
@@ -5254,7 +5294,7 @@ function Show-Submenu5 {
         Write-Host (Get-AppText "  [6] Fix Web Browser Printing (Chrome/Edge Sandbox & Modern UWP Apps)" "  [6] Perbaiki Masalah Cetak Browser (Chrome/Edge Sandbox & Aplikasi UWP)" "  [6] 修复浏览器打印（Chrome、Edge 和 UWP 应用）") -ForegroundColor White
         Write-Host (Get-AppText "  [7] Reinstall Windows Virtual Built-in Printers (Microsoft Print to PDF / XPS)" "  [7] Pasang Ulang Printer Bawaan Windows (Microsoft Print to PDF / XPS)" "  [7] 重新安装 Windows 内置虚拟打印机（Microsoft Print to PDF / XPS）") -ForegroundColor White
         Write-Host (Get-AppText "  [8] Lock & Set Default Printer Permanently (Registry Bypass 0x00000709)" "  [8] Kunci & Pilih Printer Default Permanen (Bypass Registri 0x00000709)" "  [8] 锁定并设置默认打印机（0x00000709）") -ForegroundColor White
-        Write-Host (Get-AppText "  [9] Sanitize Printer Share Names (Strip spaces and illegal characters)" "  [9] Bersihkan Nama Share Printer dari Spasi & Karakter Terlarang" "  [9] 清理共享打印机名称中的空格及无效字符") -ForegroundColor White
+        Write-Host (Get-AppText "  [9] Review Printer Share Names (Confirm changes)" "  [9] Periksa Nama Berbagi Printer (Konfirmasi perubahan)" "  [9] 检查打印机共享名（确认后修改）") -ForegroundColor White
         Write-Host (Get-AppText "  [10] Open Print Server Properties Management Console" "  [10] Buka Properti Server Cetak Windows (Print Server Properties)" "  [10] 打开打印服务器属性") -ForegroundColor White
         Write-Host (Get-AppText "  [11] Force-Uninstall Specific Problematic Printer" "  [11] Hapus Instalasi Printer Tertentu Secara Manual" "  [11] 强制卸载指定的打印机") -ForegroundColor White
         Write-Host ""
@@ -5690,18 +5730,18 @@ function Invoke-VerifyMode {
         $actual = $null
         try { $actual = (Get-ItemProperty -Path $c.P -Name $c.N -ErrorAction Stop).$($c.N) } catch { $actual = $null }
         if ($null -eq $actual) {
-            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (expected {1}) [{2}\{3}]" -Zh "  [缺失] {0,-40}（预期 {1}）[{2}\{3}]") -f $c.L, $c.E, $c.P, $c.N)
-            Write-Host ((Get-AppText "  [MISSING] {0,-40} (expected {1})" -Zh "  [缺失] {0,-40}（预期 {1}）") -f $c.L, $c.E) -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (expected {1}) [{2}\{3}]" -Zh "  [MISSING] {0,-40}（预期 {1}）[{2}\{3}]") -f $c.L, $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [MISSING] {0,-40} (expected {1})" -Zh "  [MISSING] {0,-40}（预期 {1}）") -f $c.L, $c.E) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
         } elseif ("$actual" -ne "$($c.E)") {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -Zh "  [不符] {0,-40} = {1}（预期 {2}）[{3}\{4}]") -f $c.L, $actual, $c.E, $c.P, $c.N)
-            Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2})" -Zh "  [不符] {0,-40} = {1}（预期 {2}）") -f $c.L, $actual, $c.E) -ForegroundColor Red
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -Zh "  [FAIL]    {0,-40} = {1}（预期 {2}）[{3}\{4}]") -f $c.L, $actual, $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2})" -Zh "  [FAIL]    {0,-40} = {1}（预期 {2}）") -f $c.L, $actual, $c.E) -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = {1} [{2}\{3}]" -Zh "  [正常] {0,-40} = {1} [{2}\{3}]") -f $c.L, $actual, $c.P, $c.N)
-            Write-Host ((Get-AppText "  [OK]      {0,-40} = {1}" -Zh "  [正常] {0,-40} = {1}") -f $c.L, $actual) -ForegroundColor Green
+            $lineStr = ("  [OK]      {0,-40} = {1} [{2}\{3}]" -f $c.L, $actual, $c.P, $c.N)
+            Write-Host ("  [OK]      {0,-40} = {1}" -f $c.L, $actual) -ForegroundColor Green
             $details += $lineStr
             $ok++
         }
@@ -5712,13 +5752,13 @@ function Invoke-VerifyMode {
     $legacy = $null
     try { $legacy = (Get-ItemProperty -Path $hkcuWin -Name LegacyDefaultPrinterMode -ErrorAction Stop).LegacyDefaultPrinterMode } catch { $legacy = $null }
     if ($legacy -eq 1) {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]" -Zh "  [正常] {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $hkcuWin)
-        Write-Host ((Get-AppText "  [OK]      {0,-40} = 1" -Zh "  [正常] {0,-40} = 1") -f "HKCU LegacyDefaultPrinterMode") -ForegroundColor Green
+        $lineStr = ("  [OK]      {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]" -f "HKCU LegacyDefaultPrinterMode", $hkcuWin)
+        Write-Host ("  [OK]      {0,-40} = 1" -f "HKCU LegacyDefaultPrinterMode") -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -Zh "  [不符] {0,-40} = {1}（预期 1）[{2}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $legacy, $hkcuWin)
-        Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1)" -Zh "  [不符] {0,-40} = {1}（预期 1）") -f "HKCU LegacyDefaultPrinterMode", $legacy) -ForegroundColor Red
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -Zh "  [FAIL]    {0,-40} = {1}（预期 1）[{2}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $legacy, $hkcuWin)
+        Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1)" -Zh "  [FAIL]    {0,-40} = {1}（预期 1）") -f "HKCU LegacyDefaultPrinterMode", $legacy) -ForegroundColor Red
         $details += $lineStr
         $fail++
     }
@@ -5728,12 +5768,12 @@ function Invoke-VerifyMode {
     $procDriver = $null
     try { $procDriver = (Get-ItemProperty -Path $proc64Key -Name Driver -ErrorAction Stop).Driver } catch { $procDriver = $null }
     if ($procDriver -eq "winprint.dll") {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = winprint.dll" -Zh "  [正常] {0,-40} = winprint.dll") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"))
+        $lineStr = ("  [OK]      {0,-40} = winprint.dll" -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected winprint.dll)" -Zh "  [不符] {0,-40} = {1}（预期 winprint.dll）") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"), $procDriver)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected winprint.dll)" -Zh "  [FAIL]    {0,-40} = {1}（预期 winprint.dll）") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"), $procDriver)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5762,12 +5802,12 @@ function Invoke-VerifyMode {
         }
     } catch {}
     if ($brokenHandleCount -eq 0) {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = Clean (0 corrupted/split-brain handles)" -Zh "  [正常] {0,-40} = 无损坏或不一致的句柄") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"))
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = Clean (0 corrupted/split-brain handles)" -Zh "  [OK]      {0,-40} = 无损坏或不一致的句柄") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} corrupted/split-brain handle(s) (0x06 risk)" -Zh "  [不符] {0,-40} = {1} 个损坏或不一致的句柄（可能导致 0x06）") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"), $brokenHandleCount)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} corrupted/split-brain handle(s) (0x06 risk)" -Zh "  [FAIL]    {0,-40} = {1} 个损坏或不一致的句柄（可能导致 0x06）") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"), $brokenHandleCount)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5780,12 +5820,12 @@ function Invoke-VerifyMode {
         $dllBuild = 0
         try { $dllBuild = (Get-Item $v3DllPath -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
         if ($dllBuild -ge 22000) {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -Zh "  [不符] {0,-40} = Windows 10 上发现 Win11 内部版本 {1}（可能导致 0x06）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -Zh "  [FAIL]    {0,-40} = Windows 10 上发现 Win11 内部版本 {1}（可能导致 0x06）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Build {1} (Native Win10)" -Zh "  [正常] {0,-40} = 内部版本 {1}（Windows 10 原生文件）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Build {1} (Native Win10)" -Zh "  [OK]      {0,-40} = 内部版本 {1}（Windows 10 原生文件）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
@@ -5796,12 +5836,12 @@ function Invoke-VerifyMode {
     foreach ($svc in @("spooler","RpcSs","DcomLaunch","LanmanWorkstation","LanmanServer")) {
         $state = (Get-Service $svc -ErrorAction SilentlyContinue).Status
         if ($state -eq 'Running') {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Running" -Zh "  [正常] {0,-40} = 正在运行") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"))
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Running" -Zh "  [OK]      {0,-40} = 正在运行") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected Running)" -Zh "  [不符] {0,-40} = {1}（预期正在运行）") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"), $state)
+            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected Running)" -Zh "  [FAIL]    {0,-40} = {1}（预期正在运行）") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"), $state)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
@@ -5811,12 +5851,12 @@ function Invoke-VerifyMode {
     # Network profile
     $publicProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
     if ($publicProfiles.Count -eq 0) {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = All Private / Domain" -Zh "  [正常] {0,-40} = 均为专用或域网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"))
+        $lineStr = ((Get-AppText "  [OK]      {0,-40} = All Private / Domain" -Zh "  [OK]      {0,-40} = 均为专用或域网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} Public network(s)" -Zh "  [不符] {0,-40} = {1} 个公用网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"), $publicProfiles.Count)
+        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} Public network(s)" -Zh "  [FAIL]    {0,-40} = {1} 个公用网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"), $publicProfiles.Count)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5826,20 +5866,20 @@ function Invoke-VerifyMode {
     foreach ($tn in @("PrinterFixPostUpdate","PrinterFixLogonReconnect","PrinterFixNetworkWatchdog")) {
         $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
         if ($task -and $task.State -ne 'Disabled') {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Active" -Zh "  [正常] {0,-40} = 已启用") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
+            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Active" -Zh "  [OK]      {0,-40} = 已启用") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (not installed or disabled)" -Zh "  [缺失] {0,-40}（未安装或已禁用）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
-            Write-Host ((Get-AppText "  [MISSING] {0,-40} (not installed)" -Zh "  [缺失] {0,-40}（未安装）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn")) -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (not installed or disabled)" -Zh "  [MISSING] {0,-40}（未安装或已禁用）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
+            Write-Host ((Get-AppText "  [MISSING] {0,-40} (not installed)" -Zh "  [MISSING] {0,-40}（未安装）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn")) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
         }
     }
 
     Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host ((Get-AppText "  RESULT: {0} OK, {1} FAILED, {2} MISSING" -Zh "  验证结果：{0} 项正常，{1} 项不符，{2} 项缺失") -f $ok, $fail, $missing) -ForegroundColor $(if ($fail + $missing -eq 0) { "Green" } else { "Yellow" })
+    Write-Host ("  RESULT: {0} OK, {1} FAILED, {2} MISSING" -f $ok, $fail, $missing) -ForegroundColor $(if ($fail + $missing -eq 0) { "Green" } else { "Yellow" })
     Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
 
     return [PSCustomObject]@{
@@ -5864,7 +5904,7 @@ function Invoke-AuditMode {
             (Get-AppText "Generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Zh "生成时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"),
             (Get-AppText "Computer: $env:COMPUTERNAME" -Zh "计算机：$env:COMPUTERNAME"),
             (Get-AppText "OS: $script:productName Build $script:buildNumber (Bitness: $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }))" -Zh "系统：$script:productName，内部版本 $script:buildNumber（$(if ([Environment]::Is64BitOperatingSystem) { '64 位' } else { '32 位' })）"),
-            (Get-AppText "Result: $($result.OK) OK, $($result.FAIL) FAILED, $($result.MISSING) MISSING" -Zh "结果：$($result.OK) 项正常，$($result.FAIL) 项不符，$($result.MISSING) 项缺失"),
+            "Result: $($result.OK) OK, $($result.FAIL) FAILED, $($result.MISSING) MISSING",
             "",
             (Get-AppText "--- Registry & Service Snapshot ---" -Zh "--- 注册表和服务快照 ---")
         )
@@ -6101,7 +6141,7 @@ function Invoke-PlanMode {
     }
 
     Write-Host "`n  ----------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host ((Get-AppText "  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -Zh "  预演结果：{0} 项符合预期，计划更改 {1} 项") -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
+    Write-Host ("  PLAN SUMMARY: {0} compliant items, {1} planned modifications" -f $script:PlanOkCount, $script:PlanChangeCount) -ForegroundColor $(if ($script:PlanChangeCount -eq 0) { "Green" } else { "Yellow" })
     Write-Host (Get-AppText "  (Zero modifications were made to this system - Plan is 100% read-only)" -Zh "  本次预演未修改任何系统设置。") -ForegroundColor Gray
     Write-Host "  ----------------------------------------------------------------------" -ForegroundColor Cyan
 

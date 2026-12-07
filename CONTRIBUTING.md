@@ -43,7 +43,7 @@ WindowsPrinterSharingFix/
 
 ## Code Conventions
 
-- **UI Language**: Bilingual support (Indonesian and English with user toggle `[L]`). User-facing prompts are localized with persistent registry selection.
+- **UI Languages**: English, Indonesian, and Simplified Chinese with persistent selection through `[L]`. Keep diagnostic status markers and summary formats stable for scripts.
 - **Code Language**: English (Function names, variables, and structural logic).
 - **Logging**: use the native `Write-Log` function for all critical operational logging.
 - **Error Handling**: Always wrap registry mutations and service state changes within `try/catch` blocks to prevent fatal crashes.
