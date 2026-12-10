@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Printer Sharing Fix - v2.4.4
+    Windows Printer Sharing Fix - v2.4.5
     @KHAIRUDINFAHMI
 
 .PARAMETER nuke
@@ -39,7 +39,7 @@ param(
 
 $DebugPreference = 'SilentlyContinue'
 
-$script:version    = "2.4.4"
+$script:version    = "2.4.5"
 $script:backupDir  = "C:\WindowsPrinterSharingFixBackup"
 $script:silentNuke = $nuke
 $script:NoPause    = [bool]$NoPause
@@ -1299,6 +1299,8 @@ function Open-Firewall {
 }
 
 function Backup-Registry {
+    param([ref]$LsaExported)
+    if ($LsaExported) { $LsaExported.Value = $false }
     Write-Log (Get-AppText "Executing Printer Registry Backup..." -Zh "正在备份打印机相关注册表项…") -Type "INFO"
     try {
         if (-not (Test-Path $script:backupDir)) {
@@ -1325,13 +1327,25 @@ function Backup-Registry {
             $outFile = Join-Path $script:backupDir $hive.File
             $origFile = Join-Path $script:backupDir $hive.OrigFile
             if (Test-Path $hive.RegPath) {
-                $LASTEXITCODE = 0
                 & reg.exe export "$($hive.Path)" "$outFile" /y > $null 2>&1
-                if ($LASTEXITCODE -eq 0) {
-                    $backupCount++
-                    if (-not (Test-Path $origFile)) {
-                        Copy-Item -Path $outFile -Destination $origFile -Force -ErrorAction SilentlyContinue
+                if ($global:LASTEXITCODE -eq 0) {
+                    try {
+                        if (-not (Test-Path $origFile)) {
+                            $pending = "$origFile.$([guid]::NewGuid()).tmp"
+                            try {
+                                [IO.File]::Copy($outFile, $pending)
+                                [IO.File]::Move($pending, $origFile)
+                            } finally {
+                                [IO.File]::Delete($pending)
+                            }
+                        }
+                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) { throw "Invalid backup: $origFile" }
+                    } catch {
+                        Write-Log (Get-AppText "Could not preserve $($hive.Label) backup: $_" "Gagal menyimpan cadangan $($hive.Label): $_" "无法保存 $($hive.Label) 的原始备份：$_") -Type "WARNING"
+                        continue
                     }
+                    $backupCount++
+                    if ($LsaExported -and $hive.Label -eq "LSA") { $LsaExported.Value = $true }
                 } else {
                     Write-Log (Get-AppText "Warning: Failed to backup $($hive.Label) registry." -Zh "警告：无法备份 $($hive.Label) 注册表项。") -Type "WARNING"
                 }
@@ -1347,6 +1361,10 @@ function Backup-Registry {
             $missingList | Set-Content -Path $missingMarkerFile -Encoding UTF8 -Force -ErrorAction SilentlyContinue
         }
 
+        if ($backupCount -lt $backupTotal) {
+            Write-Log (Get-AppText "Registry backup incomplete ($backupCount/$backupTotal hives)." "Cadangan registri tidak lengkap ($backupCount/$backupTotal node)." "注册表备份未全部完成（成功 $backupCount/$backupTotal 个配置单元）。") -Type "WARNING"
+            return
+        }
         Write-Log (Get-AppText "Backup completed ($backupCount/$backupTotal hives)." -Zh "备份已完成（$backupCount/$backupTotal 个注册表配置单元）。") -Type "SUCCESS" -NoConsole
         $statusMsg = Get-AppText "  [+] Critical registry nodes backed up to $script:backupDir ($backupCount/$backupTotal hives)." "  [+] Node registri penting berhasil dicadangkan ke $script:backupDir ($backupCount/$backupTotal node)." "  [+] 关键注册表项已备份到 $script:backupDir（$backupCount/$backupTotal 个配置单元）。"
         Write-Host $statusMsg -ForegroundColor Green
@@ -1585,6 +1603,7 @@ function Rollback-Registry {
         }
 
         $restoreCount = 0
+        $failedImports = 0
         foreach ($entry in $restoreFiles) {
             $origPath = Join-Path $script:backupDir $entry.OrigFile
             $stdPath  = Join-Path $script:backupDir $entry.File
@@ -1594,11 +1613,11 @@ function Rollback-Registry {
                 if ($entry.RegPath -like "HKLM:\SOFTWARE\Policies\*" -and (Test-Path $entry.RegPath)) {
                     Remove-Item -Path $entry.RegPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                $LASTEXITCODE = 0
                 & reg.exe import "$filePath" > $null 2>&1
-                if ($LASTEXITCODE -eq 0) {
+                if ($global:LASTEXITCODE -eq 0) {
                     $restoreCount++
                 } else {
+                    $failedImports++
                     Write-Log (Get-AppText "Warning: Failed to restore $($entry.Label)." -Zh "警告：无法恢复 $($entry.Label)。") -Type "WARNING"
                     Write-Host (Get-AppText "  [!] Failed to restore $($entry.Label) (permission or registry access error)." "  [!] Gagal memulihkan $($entry.Label) (masalah izin atau akses registri)." "  [!] 无法恢复 $($entry.Label)（权限不足或访问注册表时出错）。") -ForegroundColor Yellow
                 }
@@ -1613,8 +1632,12 @@ function Rollback-Registry {
         }
 
         if ($restoreCount -gt 0) {
-            Write-Log (Get-AppText "Registry rollback completed ($restoreCount files restored)." -Zh "注册表回滚已完成，共恢复 $restoreCount 个文件。") -Type "SUCCESS" -NoConsole
-            Write-Host (Get-AppText "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." "  [+] 注册表回滚已完成，从 $script:backupDir 恢复了 $restoreCount 个文件。") -ForegroundColor Green
+            if ($failedImports) {
+                Write-Log (Get-AppText "Rollback incomplete: $restoreCount restored, $failedImports failed." "Pemulihan tidak lengkap: $restoreCount berhasil, $failedImports gagal." "注册表回滚未全部完成：成功 $restoreCount 个，失败 $failedImports 个。") -Type "WARNING"
+            } else {
+                Write-Log (Get-AppText "Registry rollback completed ($restoreCount files restored)." -Zh "注册表回滚已完成，共恢复 $restoreCount 个文件。") -Type "SUCCESS" -NoConsole
+                Write-Host (Get-AppText "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." "  [+] 注册表回滚已完成，从 $script:backupDir 恢复了 $restoreCount 个文件。") -ForegroundColor Green
+            }
             Write-Host (Get-AppText "  [*] Restarting Print Spooler service to apply restored settings immediately..." "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." "  [*] 正在重启打印后台处理服务，立即应用恢复的设置…") -ForegroundColor Cyan
             Reset-Spooler
         } else {
@@ -3969,8 +3992,13 @@ function Remove-LocalPortUNC {
 }
 
 
+function Get-ForceGuestValue {
+    (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue).ForceGuest
+}
+
 function Get-GuestOnlySharingWarning {
-    if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue).ForceGuest -eq 1) {
+    param($Value = (Get-ForceGuestValue))
+    if ($Value -is [int] -and $Value -eq 1) {
         Get-AppText 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. For named local accounts, use Host/Print Server repair (1 -> 3).' 'Mode khusus tamu (ForceGuest=1) memetakan login jaringan akun lokal ke akun Tamu. Untuk menggunakan akun lokal masing-masing, jalankan perbaikan Host/Print Server (1 -> 3).' '已启用“仅来宾”（ForceGuest=1）。本地账号通过网络登录本机时会被映射为来宾。如需使用本地账号自身的权限，请在共享主机上运行主机修复（1 → 3）。'
     }
 }
@@ -3984,16 +4012,20 @@ function Fix-HostServerRole {
     Write-Log (Get-AppText "Running Host/Print Server Optimization (LANG=$script:lang)" -Zh "正在优化打印机主机 / 打印服务器（LANG=$script:lang）") -Type "INFO" -NoConsole
 
     Write-Host (Get-AppText "  [*] [1/10] Securing Registry Backup..." "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." "  [*] [1/10] 正在备份注册表…") -ForegroundColor Cyan
-    Backup-Registry
+    $lsaExported = $false
+    Backup-Registry -LsaExported ([ref]$lsaExported)
 
-    if ($warning = Get-GuestOnlySharingWarning) {
+    if (-not $lsaExported) {
+        Write-Log (Get-AppText 'LSA backup failed; skipping the sharing mode change.' 'Pencadangan LSA gagal; perubahan mode berbagi dilewati.' 'LSA 备份失败，已跳过共享模式修改。') -Type "WARNING"
+    } elseif ($warning = Get-GuestOnlySharingWarning) {
         Write-Log $warning -Type "WARNING"
         $answer = Read-Host (Get-AppText '  Switch to Classic sharing so local users authenticate as themselves? [Y/n]' '  Beralih ke mode Klasik agar pengguna lokal masuk dengan akun masing-masing? [Y/t]' '  是否切换为“经典”模式，让本地用户以自己的身份访问共享？[Y/n，回车确认]')
         if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
             $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
             try {
                 Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
-                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest != 0' }
+                $written = Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop
+                if ($written -isnot [int] -or $written -ne 0) { throw 'ForceGuest != DWORD 0' }
                 Write-Log (Get-AppText 'Classic sharing enabled (ForceGuest=0).' 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' '已启用经典共享模式（ForceGuest=0）。') -Type "SUCCESS"
             } catch {
                 Write-Log (Get-AppText "Could not enable Classic sharing: $_" "Gagal mengaktifkan mode berbagi Klasik: $_" "未能启用经典共享模式：$_") -Type "ERROR"
@@ -5499,12 +5531,12 @@ function Show-Submenu8 {
             '11' { Open-Services; Pause-User }
             '12' { Log-Manager; Pause-User }
             '13' { Run-QuickDiagnostics; Pause-User }
-            '14' { Invoke-VerifyMode; Pause-User }
-            '15' { Invoke-AnalyzeMode; Pause-User }
+            '14' { $null = Invoke-VerifyMode; Pause-User }
+            '15' { $null = Invoke-AnalyzeMode; Pause-User }
             '16' { Invoke-AuditMode; Pause-User }
             '17' { Invoke-PlanMode; Pause-User }
-            '91' { Invoke-VerifyMode; Pause-User }
-            '92' { Invoke-AnalyzeMode; Pause-User }
+            '91' { $null = Invoke-VerifyMode; Pause-User }
+            '92' { $null = Invoke-AnalyzeMode; Pause-User }
             '93' { Invoke-AuditMode; Pause-User }
             '94' { Invoke-PlanMode; Pause-User }
             default { Write-Host (Get-AppText "  [-] Invalid choice." "  [-] Pilihan tidak valid." "  [-] 无效选项。") -ForegroundColor Red; Start-Sleep -Milliseconds 1200 }
@@ -5684,8 +5716,8 @@ function Invoke-Module {
         '88' { Restart-PC }
         '89' { Write-Log (Get-AppText "Application terminated." "Aplikasi Dihentikan." "已退出工具。") -Type "INFO"; exit }
         '90' { Remove-SpoolerWatchdog }
-        '91' { Invoke-VerifyMode; Pause-User }
-        '92' { Invoke-AnalyzeMode; Pause-User }
+        '91' { $null = Invoke-VerifyMode; Pause-User }
+        '92' { $null = Invoke-AnalyzeMode; Pause-User }
         '93' { Invoke-AuditMode; Pause-User }
         '94' { Invoke-PlanMode; Pause-User }
         '95' { $script:IsDebugMode = $true; AllFix-Core; Pause-User }
@@ -5698,8 +5730,13 @@ function Invoke-Module {
 # ============================================================
 
 function Invoke-VerifyMode {
-    param([switch]$SuppressHeader)
+    param([switch]$SuppressHeader, [switch]$IncludeSharingModel)
     $ok = 0; $fail = 0; $missing = 0
+    function Format-CheckLabel([string]$Label) {
+        # CJK ideographs and fullwidth punctuation in the localized labels occupy two cells.
+        $wide = [regex]::Matches($Label, '[\u3000-\u303F\u3400-\u9FFF\uFF01-\uFF60]').Count
+        $Label.PadRight([Math]::Max($Label.Length, 40 - $wide))
+    }
     $details = @()
 
     if (-not $SuppressHeader) {
@@ -5748,22 +5785,27 @@ function Invoke-VerifyMode {
         @{ P="HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config"; N="VulnerableDriverBlocklistEnable"; E=0; L=(Get-AppText "Vuln Driver Blocklist Off" -Zh "易受攻击驱动程序阻止列表") }
     )
 
+    if ($IncludeSharingModel) {
+        $checks += @{ P='HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; N='ForceGuest'; E=0; L=(Get-AppText 'Guest-only sharing (ForceGuest)' 'Berbagi khusus tamu (ForceGuest)' '仅来宾模式 (ForceGuest)') }
+    }
     foreach ($c in $checks) {
         $actual = $null
         try { $actual = (Get-ItemProperty -Path $c.P -Name $c.N -ErrorAction Stop).$($c.N) } catch { $actual = $null }
+        if ($c.N -eq 'ForceGuest') { $sharingModel = $actual }
         if ($null -eq $actual) {
-            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (expected {1}) [{2}\{3}]" -Zh "  [MISSING] {0,-40}（预期 {1}）[{2}\{3}]") -f $c.L, $c.E, $c.P, $c.N)
-            Write-Host ((Get-AppText "  [MISSING] {0,-40} (expected {1})" -Zh "  [MISSING] {0,-40}（预期 {1}）") -f $c.L, $c.E) -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0} (expected {1}) [{2}\{3}]" -Zh "  [MISSING] {0} （预期 {1}）[{2}\{3}]") -f (Format-CheckLabel $c.L), $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [MISSING] {0} (expected {1})" -Zh "  [MISSING] {0} （预期 {1}）") -f (Format-CheckLabel $c.L), $c.E) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
-        } elseif ("$actual" -ne "$($c.E)") {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2}) [{3}\{4}]" -Zh "  [FAIL]    {0,-40} = {1}（预期 {2}）[{3}\{4}]") -f $c.L, $actual, $c.E, $c.P, $c.N)
-            Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected {2})" -Zh "  [FAIL]    {0,-40} = {1}（预期 {2}）") -f $c.L, $actual, $c.E) -ForegroundColor Red
+        } elseif ("$actual" -ne "$($c.E)" -or ($c.N -eq 'ForceGuest' -and $actual -isnot [int])) {
+            if ($c.N -eq 'ForceGuest' -and $actual -isnot [int]) { $actual = "$actual [$($actual.GetType().Name)]" }
+            $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} (expected {2}) [{3}\{4}]" -Zh "  [FAIL]    {0} = {1}（预期 {2}）[{3}\{4}]") -f (Format-CheckLabel $c.L), $actual, $c.E, $c.P, $c.N)
+            Write-Host ((Get-AppText "  [FAIL]    {0} = {1} (expected {2})" -Zh "  [FAIL]    {0} = {1}（预期 {2}）") -f (Format-CheckLabel $c.L), $actual, $c.E) -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ("  [OK]      {0,-40} = {1} [{2}\{3}]" -f $c.L, $actual, $c.P, $c.N)
-            Write-Host ("  [OK]      {0,-40} = {1}" -f $c.L, $actual) -ForegroundColor Green
+            $lineStr = ("  [OK]      {0} = {1} [{2}\{3}]" -f (Format-CheckLabel $c.L), $actual, $c.P, $c.N)
+            Write-Host ("  [OK]      {0} = {1}" -f (Format-CheckLabel $c.L), $actual) -ForegroundColor Green
             $details += $lineStr
             $ok++
         }
@@ -5774,13 +5816,13 @@ function Invoke-VerifyMode {
     $legacy = $null
     try { $legacy = (Get-ItemProperty -Path $hkcuWin -Name LegacyDefaultPrinterMode -ErrorAction Stop).LegacyDefaultPrinterMode } catch { $legacy = $null }
     if ($legacy -eq 1) {
-        $lineStr = ("  [OK]      {0,-40} = 1 [{1}\LegacyDefaultPrinterMode]" -f "HKCU LegacyDefaultPrinterMode", $hkcuWin)
-        Write-Host ("  [OK]      {0,-40} = 1" -f "HKCU LegacyDefaultPrinterMode") -ForegroundColor Green
+        $lineStr = ("  [OK]      {0} = 1 [{1}\LegacyDefaultPrinterMode]" -f (Format-CheckLabel "HKCU LegacyDefaultPrinterMode"), $hkcuWin)
+        Write-Host ("  [OK]      {0} = 1" -f (Format-CheckLabel "HKCU LegacyDefaultPrinterMode")) -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -Zh "  [FAIL]    {0,-40} = {1}（预期 1）[{2}\LegacyDefaultPrinterMode]") -f "HKCU LegacyDefaultPrinterMode", $legacy, $hkcuWin)
-        Write-Host ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected 1)" -Zh "  [FAIL]    {0,-40} = {1}（预期 1）") -f "HKCU LegacyDefaultPrinterMode", $legacy) -ForegroundColor Red
+        $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} (expected 1) [{2}\LegacyDefaultPrinterMode]" -Zh "  [FAIL]    {0} = {1}（预期 1）[{2}\LegacyDefaultPrinterMode]") -f (Format-CheckLabel "HKCU LegacyDefaultPrinterMode"), $legacy, $hkcuWin)
+        Write-Host ((Get-AppText "  [FAIL]    {0} = {1} (expected 1)" -Zh "  [FAIL]    {0} = {1}（预期 1）") -f (Format-CheckLabel "HKCU LegacyDefaultPrinterMode"), $legacy) -ForegroundColor Red
         $details += $lineStr
         $fail++
     }
@@ -5790,12 +5832,12 @@ function Invoke-VerifyMode {
     $procDriver = $null
     try { $procDriver = (Get-ItemProperty -Path $proc64Key -Name Driver -ErrorAction Stop).Driver } catch { $procDriver = $null }
     if ($procDriver -eq "winprint.dll") {
-        $lineStr = ("  [OK]      {0,-40} = winprint.dll" -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"))
+        $lineStr = ("  [OK]      {0} = winprint.dll" -f (Format-CheckLabel (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序")))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected winprint.dll)" -Zh "  [FAIL]    {0,-40} = {1}（预期 winprint.dll）") -f (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序"), $procDriver)
+        $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} (expected winprint.dll)" -Zh "  [FAIL]    {0} = {1}（预期 winprint.dll）") -f (Format-CheckLabel (Get-AppText "winprint Print Processor Driver" -Zh "winprint 打印处理器驱动程序")), $procDriver)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5824,12 +5866,12 @@ function Invoke-VerifyMode {
         }
     } catch {}
     if ($brokenHandleCount -eq 0) {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = Clean (0 corrupted/split-brain handles)" -Zh "  [OK]      {0,-40} = 无损坏或不一致的句柄") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"))
+        $lineStr = ((Get-AppText "  [OK]      {0} = Clean (0 corrupted/split-brain handles)" -Zh "  [OK]      {0} = 无损坏或不一致的句柄") -f (Format-CheckLabel (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）")))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} corrupted/split-brain handle(s) (0x06 risk)" -Zh "  [FAIL]    {0,-40} = {1} 个损坏或不一致的句柄（可能导致 0x06）") -f (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）"), $brokenHandleCount)
+        $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} corrupted/split-brain handle(s) (0x06 risk)" -Zh "  [FAIL]    {0} = {1} 个损坏或不一致的句柄（可能导致 0x06）") -f (Format-CheckLabel (Get-AppText "Network Printer Handles (0x06)" -Zh "网络打印机句柄（0x06）")), $brokenHandleCount)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5842,12 +5884,12 @@ function Invoke-VerifyMode {
         $dllBuild = 0
         try { $dllBuild = (Get-Item $v3DllPath -ErrorAction SilentlyContinue).VersionInfo.FileBuildPart } catch {}
         if ($dllBuild -ge 22000) {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = Win11 Build {1} on Win10 (0x06 risk)" -Zh "  [FAIL]    {0,-40} = Windows 10 上发现 Win11 内部版本 {1}（可能导致 0x06）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
+            $lineStr = ((Get-AppText "  [FAIL]    {0} = Win11 Build {1} on Win10 (0x06 risk)" -Zh "  [FAIL]    {0} = Windows 10 上发现 Win11 内部版本 {1}（可能导致 0x06）") -f (Format-CheckLabel (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性")), $dllBuild)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
         } else {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Build {1} (Native Win10)" -Zh "  [OK]      {0,-40} = 内部版本 {1}（Windows 10 原生文件）") -f (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性"), $dllBuild)
+            $lineStr = ((Get-AppText "  [OK]      {0} = Build {1} (Native Win10)" -Zh "  [OK]      {0} = 内部版本 {1}（Windows 10 原生文件）") -f (Format-CheckLabel (Get-AppText "V3 Framework DLL Compatibility" -Zh "V3 DLL 兼容性")), $dllBuild)
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
@@ -5858,12 +5900,12 @@ function Invoke-VerifyMode {
     foreach ($svc in @("spooler","RpcSs","DcomLaunch","LanmanWorkstation","LanmanServer")) {
         $state = (Get-Service $svc -ErrorAction SilentlyContinue).Status
         if ($state -eq 'Running') {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Running" -Zh "  [OK]      {0,-40} = 正在运行") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"))
+            $lineStr = ((Get-AppText "  [OK]      {0} = Running" -Zh "  [OK]      {0} = 正在运行") -f (Format-CheckLabel (Get-AppText "Service: $svc" -Zh "服务：$svc")))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} (expected Running)" -Zh "  [FAIL]    {0,-40} = {1}（预期正在运行）") -f (Get-AppText "Service: $svc" -Zh "服务：$svc"), $state)
+            $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} (expected Running)" -Zh "  [FAIL]    {0} = {1}（预期正在运行）") -f (Format-CheckLabel (Get-AppText "Service: $svc" -Zh "服务：$svc")), $state)
             Write-Host $lineStr -ForegroundColor Red
             $details += $lineStr
             $fail++
@@ -5873,12 +5915,12 @@ function Invoke-VerifyMode {
     # Network profile
     $publicProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
     if ($publicProfiles.Count -eq 0) {
-        $lineStr = ((Get-AppText "  [OK]      {0,-40} = All Private / Domain" -Zh "  [OK]      {0,-40} = 均为专用或域网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"))
+        $lineStr = ((Get-AppText "  [OK]      {0} = All Private / Domain" -Zh "  [OK]      {0} = 均为专用或域网络") -f (Format-CheckLabel (Get-AppText "Network Profile Category" -Zh "网络配置文件类别")))
         Write-Host $lineStr -ForegroundColor Green
         $details += $lineStr
         $ok++
     } else {
-        $lineStr = ((Get-AppText "  [FAIL]    {0,-40} = {1} Public network(s)" -Zh "  [FAIL]    {0,-40} = {1} 个公用网络") -f (Get-AppText "Network Profile Category" -Zh "网络配置文件类别"), $publicProfiles.Count)
+        $lineStr = ((Get-AppText "  [FAIL]    {0} = {1} Public network(s)" -Zh "  [FAIL]    {0} = {1} 个公用网络") -f (Format-CheckLabel (Get-AppText "Network Profile Category" -Zh "网络配置文件类别")), $publicProfiles.Count)
         Write-Host $lineStr -ForegroundColor Red
         $details += $lineStr
         $fail++
@@ -5888,13 +5930,13 @@ function Invoke-VerifyMode {
     foreach ($tn in @("PrinterFixPostUpdate","PrinterFixLogonReconnect","PrinterFixNetworkWatchdog")) {
         $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
         if ($task -and $task.State -ne 'Disabled') {
-            $lineStr = ((Get-AppText "  [OK]      {0,-40} = Active" -Zh "  [OK]      {0,-40} = 已启用") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
+            $lineStr = ((Get-AppText "  [OK]      {0} = Active" -Zh "  [OK]      {0} = 已启用") -f (Format-CheckLabel (Get-AppText "Task: $tn" -Zh "计划任务：$tn")))
             Write-Host $lineStr -ForegroundColor Green
             $details += $lineStr
             $ok++
         } else {
-            $lineStr = ((Get-AppText "  [MISSING] {0,-40} (not installed or disabled)" -Zh "  [MISSING] {0,-40}（未安装或已禁用）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))
-            Write-Host ((Get-AppText "  [MISSING] {0,-40} (not installed)" -Zh "  [MISSING] {0,-40}（未安装）") -f (Get-AppText "Task: $tn" -Zh "计划任务：$tn")) -ForegroundColor Yellow
+            $lineStr = ((Get-AppText "  [MISSING] {0} (not installed or disabled)" -Zh "  [MISSING] {0} （未安装或已禁用）") -f (Format-CheckLabel (Get-AppText "Task: $tn" -Zh "计划任务：$tn")))
+            Write-Host ((Get-AppText "  [MISSING] {0} (not installed)" -Zh "  [MISSING] {0} （未安装）") -f (Format-CheckLabel (Get-AppText "Task: $tn" -Zh "计划任务：$tn"))) -ForegroundColor Yellow
             $details += $lineStr
             $missing++
         }
@@ -5909,6 +5951,7 @@ function Invoke-VerifyMode {
         FAIL    = $fail
         MISSING = $missing
         Details = $details
+        ForceGuest = $sharingModel
     }
 }
 
@@ -5992,7 +6035,7 @@ function Invoke-AnalyzeMode {
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host (Get-AppText "  Evaluating system drift across 5 core printer sharing subsystems...`n" -Zh "  正在检查五类核心打印机共享配置……`n") -ForegroundColor Gray
     Write-Host (Get-AppText "  --- VERIFY BASELINE ---" "  --- HASIL VERIFIKASI DASAR ---" "  --- 基础配置核验 ---") -ForegroundColor Cyan
-    $result = Invoke-VerifyMode -SuppressHeader
+    $result = Invoke-VerifyMode -SuppressHeader -IncludeSharingModel
 
     Write-Host (Get-AppText "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -Zh "`n  --- 配置检查结果 ---") -ForegroundColor Cyan
 
@@ -6069,7 +6112,10 @@ function Invoke-AnalyzeMode {
 
     # 4. SMB & Network Security Subsystem
     $smbDrift = @()
-    if ($warning = Get-GuestOnlySharingWarning) { $smbDrift += $warning }
+    $forceGuest = $result.ForceGuest
+    if ($warning = Get-GuestOnlySharingWarning -Value $forceGuest) {
+        $smbDrift += (Get-AppText 'Guest-only sharing: local network logons map to Guest.' 'Mode khusus tamu: login jaringan akun lokal dipetakan ke Tamu.' '仅来宾：已启用，本地账号通过网络登录时会被映射为来宾。')
+    }
     try {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
@@ -6087,11 +6133,13 @@ function Invoke-AnalyzeMode {
 
     Write-Host (Get-AppText "`n  --- TARGETED ACTION PLAN ---" -Zh "`n  --- 建议操作 ---") -ForegroundColor Cyan
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
-    if ($result.FAIL + $result.MISSING -eq 0) {
-        if ($warning) { Write-Host "  [->] $warning" -ForegroundColor Yellow }
-        else { Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green }
+    $otherDrift = $result.FAIL + $result.MISSING - [int]($forceGuest -isnot [int] -or $forceGuest -ne 0)
+    if ($otherDrift -eq 0) {
+        if ($warning) { Write-Host (Get-AppText '  [->] For named local accounts, run host repair (1 -> 3).' '  [->] Untuk akun lokal, jalankan perbaikan host (1 -> 3).' '  [->] 如需按本地账号权限共享，请在主机上运行修复（1 → 3）。') -ForegroundColor Yellow }
+        elseif ($forceGuest -is [int] -and $forceGuest -eq 0) { Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green }
+        else { Write-Host (Get-AppText '  [->] Check the local sharing policy on the host.' '  [->] Periksa kebijakan berbagi lokal di host printer.' -Zh '  [->] 请在共享主机上核对本地账号的共享模式。') -ForegroundColor Yellow }
     } else {
-        Write-Host (Get-AppText "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve all $($result.FAIL + $result.MISSING) drift items." -Zh "  [->] 常规修复：运行 ALLFIX（$execCmd -AllFix 或菜单 [1] -> [1]），处理 $($result.FAIL + $result.MISSING) 项偏差。") -ForegroundColor Yellow
+        Write-Host (Get-AppText "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve $otherDrift baseline items." -Zh "  [->] 常规修复：运行 ALLFIX（$execCmd -AllFix 或菜单 [1] -> [1]），处理 $otherDrift 项常规配置偏差。") -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
             Write-Host (Get-AppText "  [->] 0x00000006 Fix: Run Menu [1] -> [4] (Client Workstation Role) to restore clean V3 DLLs & purge stale DEVMODEs." -Zh "  [->] 0x00000006：使用菜单 [1] -> [4] 优化客户端，修复 V3 DLL 并清理残留的 DEVMODE。") -ForegroundColor Yellow
         }
@@ -6261,13 +6309,13 @@ if ($script:skipInteractiveLoop -ne $true) {
 
         # Direct Mode triggers from Main Menu
         if ($choice -match '^(verify|check|test|91)$') {
-            Invoke-VerifyMode
+            $null = Invoke-VerifyMode
             Write-Host ""
             Pause-User
             continue
         }
         if ($choice -match '^(analyze|analisis|diag|92)$') {
-            Invoke-AnalyzeMode
+            $null = Invoke-AnalyzeMode
             Write-Host ""
             Pause-User
             continue
