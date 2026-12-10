@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows Printer Sharing Fix - v2.4.6
+    Windows Printer Sharing Fix - v2.4.5
     @KHAIRUDINFAHMI
 
 .PARAMETER nuke
@@ -39,7 +39,7 @@ param(
 
 $DebugPreference = 'SilentlyContinue'
 
-$script:version    = "2.4.6"
+$script:version    = "2.4.5"
 $script:backupDir  = "C:\WindowsPrinterSharingFixBackup"
 $script:silentNuke = $nuke
 $script:NoPause    = [bool]$NoPause
