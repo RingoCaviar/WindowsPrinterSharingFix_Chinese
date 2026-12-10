@@ -3969,6 +3969,12 @@ function Remove-LocalPortUNC {
 }
 
 
+function Get-GuestOnlySharingWarning {
+    if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -ErrorAction SilentlyContinue).ForceGuest -eq 1) {
+        Get-AppText 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. For named local accounts, use Host/Print Server repair (1 -> 3).' 'Mode khusus tamu (ForceGuest=1) memetakan login jaringan akun lokal ke akun Tamu. Untuk menggunakan akun lokal masing-masing, jalankan perbaikan Host/Print Server (1 -> 3).' '已启用“仅来宾”（ForceGuest=1）。本地账号通过网络登录本机时会被映射为来宾。如需使用本地账号自身的权限，请在共享主机上运行主机修复（1 → 3）。'
+    }
+}
+
 function Fix-HostServerRole {
     Clear-Screen
     $title = (Get-AppText "OPTIMIZING HOST / PRINT SERVER PC (USB-CONNECTED)" "OPTIMASI KOMPUTER HOST / SERVER PRINTER (TERHUBUNG USB)" "优化打印机主机 / 打印服务器（通过 USB 连接）")
@@ -3979,6 +3985,21 @@ function Fix-HostServerRole {
 
     Write-Host (Get-AppText "  [*] [1/10] Securing Registry Backup..." "  [*] [1/10] Mengamankan Cadangan Registri (Backup)..." "  [*] [1/10] 正在备份注册表…") -ForegroundColor Cyan
     Backup-Registry
+
+    if ($warning = Get-GuestOnlySharingWarning) {
+        Write-Log $warning -Type "WARNING"
+        $answer = Read-Host (Get-AppText '  Switch to Classic sharing so local users authenticate as themselves? [Y/n]' '  Beralih ke mode Klasik agar pengguna lokal masuk dengan akun masing-masing? [Y/t]' '  是否切换为“经典”模式，让本地用户以自己的身份访问共享？[Y/n，回车确认]')
+        if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
+            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
+            try {
+                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
+                if ((Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop) -ne 0) { throw 'ForceGuest != 0' }
+                Write-Log (Get-AppText 'Classic sharing enabled (ForceGuest=0).' 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' '已启用经典共享模式（ForceGuest=0）。') -Type "SUCCESS"
+            } catch {
+                Write-Log (Get-AppText "Could not enable Classic sharing: $_" "Gagal mengaktifkan mode berbagi Klasik: $_" "未能启用经典共享模式：$_") -Type "ERROR"
+            }
+        }
+    }
 
     Write-Host (Get-AppText "  [*] [2/10] Neutralizing RPC Auth Privacy 0x11b & Activating Remote RPC Endpoint..." "  [*] [2/10] Membuka RPC Auth 0x11b & Mengizinkan Remote RPC Endpoint..." "  [*] [2/10] 正在处理 RPC 身份验证隐私错误 0x11b，并启用远程 RPC 终结点…") -ForegroundColor Cyan
     Fix-RpcAuthn0x0000011b
@@ -4209,6 +4230,7 @@ function AllFix-Core {
     Write-Host "                    $title" -ForegroundColor Yellow
     Write-Host "  ===================================================================================================`n" -ForegroundColor Cyan
     Write-Log (Get-AppText "RUN ALLFIX (SILENT=$script:silentNuke, LANG=$script:lang)" -Zh "运行 ALLFIX（静默=$script:silentNuke，语言=$script:lang）") -Type "INFO" -NoConsole
+    if ($warning = Get-GuestOnlySharingWarning) { Write-Log $warning -Type "WARNING" }
 
     Write-Host (Get-AppText "  [*] [1/50] Detecting Operating System..." "  [*] [1/50] Mendeteksi Sistem Operasi..." "  [*] [1/50] 正在检测操作系统……") -ForegroundColor Cyan
     Write-Host (Get-AppText "      $script:productName Build $script:buildNumber" -Zh "      $script:productName，内部版本 $script:buildNumber") -ForegroundColor Gray
@@ -5969,6 +5991,7 @@ function Invoke-AnalyzeMode {
     Write-Host (Get-AppText "        ANALYZE MODE - In-Depth Forensic Drift Analysis (READ-ONLY)" -Zh "        分析模式 - 深入分析配置偏差（只读）") -ForegroundColor Yellow
     Write-Host "  ======================================================================" -ForegroundColor Cyan
     Write-Host (Get-AppText "  Evaluating system drift across 5 core printer sharing subsystems...`n" -Zh "  正在检查五类核心打印机共享配置……`n") -ForegroundColor Gray
+    Write-Host (Get-AppText "  --- VERIFY BASELINE ---" "  --- HASIL VERIFIKASI DASAR ---" "  --- 基础配置核验 ---") -ForegroundColor Cyan
     $result = Invoke-VerifyMode -SuppressHeader
 
     Write-Host (Get-AppText "`n  --- FORENSIC SUBSYSTEM FINDINGS ---" -Zh "`n  --- 配置检查结果 ---") -ForegroundColor Cyan
@@ -6046,6 +6069,7 @@ function Invoke-AnalyzeMode {
 
     # 4. SMB & Network Security Subsystem
     $smbDrift = @()
+    if ($warning = Get-GuestOnlySharingWarning) { $smbDrift += $warning }
     try {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
         $guestAuth = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name AllowInsecureGuestAuth -ErrorAction SilentlyContinue).AllowInsecureGuestAuth
@@ -6064,7 +6088,8 @@ function Invoke-AnalyzeMode {
     Write-Host (Get-AppText "`n  --- TARGETED ACTION PLAN ---" -Zh "`n  --- 建议操作 ---") -ForegroundColor Cyan
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
     if ($result.FAIL + $result.MISSING -eq 0) {
-        Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green
+        if ($warning) { Write-Host "  [->] $warning" -ForegroundColor Yellow }
+        else { Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green }
     } else {
         Write-Host (Get-AppText "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve all $($result.FAIL + $result.MISSING) drift items." -Zh "  [->] 常规修复：运行 ALLFIX（$execCmd -AllFix 或菜单 [1] -> [1]），处理 $($result.FAIL + $result.MISSING) 项偏差。") -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
@@ -6074,6 +6099,7 @@ function Invoke-AnalyzeMode {
         Write-Host (Get-AppText "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -Zh "  [->] 在连接打印机的主机上通过菜单 [1] -> [3] 优化打印服务器。") -ForegroundColor Yellow
         Write-Host (Get-AppText "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -Zh "  [->] 修复后重新启动，再运行 $execCmd -Verify 确认设置已生效。") -ForegroundColor Cyan
     }
+    $result | Add-Member -NotePropertyName GuestOnlySharing -NotePropertyValue ([bool]$warning)
     return $result
 }
 
@@ -6174,7 +6200,7 @@ if ($script:IsAnalyzeMode) {
     $result = Invoke-AnalyzeMode
     Write-Host ""
     if (-not $script:NoPause) { Pause-User }
-    $exitCode = if ($result -and ($result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
+    $exitCode = if ($result -and ($result.GuestOnlySharing -or $result.FAIL + $result.MISSING -gt 0)) { 1 } else { 0 }
     exit $exitCode
 }
 if ($script:IsPlanMode) {
