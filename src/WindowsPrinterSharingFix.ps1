@@ -1299,7 +1299,7 @@ function Open-Firewall {
 }
 
 function Backup-Registry {
-    param([ref]$LsaExported)
+    param([ref]$LsaExported, [switch]$LsaOnly)
     if ($LsaExported) { $LsaExported.Value = $false }
     Write-Log (Get-AppText "Executing Printer Registry Backup..." -Zh "正在备份打印机相关注册表项…") -Type "INFO"
     try {
@@ -1316,8 +1316,9 @@ function Backup-Registry {
             @{ Path = "HKLM\SYSTEM\CurrentControlSet\Control\Lsa"; File = "Lsa.reg"; OrigFile = "Lsa.orig.reg"; Label = "LSA"; RegPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" }
         )
 
+        if ($LsaOnly) { $backupHives = @($backupHives | Where-Object { $_.Label -eq 'LSA' }) }
         $missingMarkerFile = Join-Path $script:backupDir "InitialMissingHives.txt"
-        $isFirstBackup = (-not (Test-Path (Join-Path $script:backupDir "Print.orig.reg"))) -and (-not (Test-Path $missingMarkerFile))
+        $isFirstBackup = !$LsaOnly -and (-not (Test-Path (Join-Path $script:backupDir "Print.orig.reg"))) -and (-not (Test-Path $missingMarkerFile))
         $missingList = @()
 
         $backupCount = 0
@@ -1339,7 +1340,7 @@ function Backup-Registry {
                                 [IO.File]::Delete($pending)
                             }
                         }
-                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) { throw "Invalid backup: $origFile" }
+                        if (-not (Test-Path -LiteralPath $origFile -PathType Leaf) -or (Get-Item -LiteralPath $origFile).Length -eq 0) { throw (Get-AppText "Invalid backup: $origFile" "Cadangan tidak valid: $origFile" "备份文件无效：$origFile") }
                     } catch {
                         Write-Log (Get-AppText "Could not preserve $($hive.Label) backup: $_" "Gagal menyimpan cadangan $($hive.Label): $_" "无法保存 $($hive.Label) 的原始备份：$_") -Type "WARNING"
                         continue
@@ -1583,20 +1584,16 @@ function Rollback-Registry {
         @{ File = "Lsa.reg"; OrigFile = "Lsa.orig.reg"; Label = "LSA"; RegPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" }
     )
 
-    $hasAnyBackup = $false
-    foreach ($entry in $restoreFiles) {
-        if ((Test-Path (Join-Path $script:backupDir $entry.OrigFile)) -or (Test-Path (Join-Path $script:backupDir $entry.File))) {
-            $hasAnyBackup = $true
-            break
-        }
-    }
+    $available = @($restoreFiles | Where-Object {
+        (Test-Path (Join-Path $script:backupDir $_.OrigFile)) -or (Test-Path (Join-Path $script:backupDir $_.File))
+    })
 
-    if ($hasAnyBackup) {
-        # Remove scheduled tasks first so they do not re-apply settings on next boot
-        Remove-SpoolerWatchdog
+    if ($available.Count) {
+        $missingMarkerFile = Join-Path $script:backupDir "InitialMissingHives.txt"
+        $lsaOnly = $available.Count -eq 1 -and $available[0].Label -eq 'LSA' -and !(Test-Path $missingMarkerFile)
+        if ($lsaOnly) { $restoreFiles = $available } else { Remove-SpoolerWatchdog }
 
         # Clean up policy keys that did not exist before the first backup
-        $missingMarkerFile = Join-Path $script:backupDir "InitialMissingHives.txt"
         $initiallyMissing = @()
         if (Test-Path $missingMarkerFile) {
             $initiallyMissing = @(Get-Content -Path $missingMarkerFile -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -1638,8 +1635,10 @@ function Rollback-Registry {
                 Write-Log (Get-AppText "Registry rollback completed ($restoreCount files restored)." -Zh "注册表回滚已完成，共恢复 $restoreCount 个文件。") -Type "SUCCESS" -NoConsole
                 Write-Host (Get-AppText "  [+] Registry rollback completed ($restoreCount file(s) restored from $script:backupDir)." "  [+] Pemulihan registri selesai ($restoreCount file dipulihkan dari $script:backupDir)." "  [+] 注册表回滚已完成，从 $script:backupDir 恢复了 $restoreCount 个文件。") -ForegroundColor Green
             }
-            Write-Host (Get-AppText "  [*] Restarting Print Spooler service to apply restored settings immediately..." "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." "  [*] 正在重启打印后台处理服务，立即应用恢复的设置…") -ForegroundColor Cyan
-            Reset-Spooler
+            if (!$lsaOnly) {
+                Write-Host (Get-AppText "  [*] Restarting Print Spooler service to apply restored settings immediately..." "  [*] Memulai ulang layanan Print Spooler agar pengaturan yang dipulihkan segera aktif..." "  [*] 正在重启打印后台处理服务，立即应用恢复的设置…") -ForegroundColor Cyan
+                Reset-Spooler
+            }
         } else {
             Write-Log (Get-AppText "Registry rollback failed: 0 files restored." -Zh "注册表回滚失败，恢复文件数为 0。") -Type "ERROR"
             Write-Host (Get-AppText "  [-] Registry rollback failed: No registry keys could be restored. Ensure you are running as Administrator." "  [-] Pemulihan registri gagal: Tidak ada kunci yang berhasil dipulihkan. Pastikan Anda menjalankan sebagai Administrator." "  [-] 注册表回滚失败，未能恢复任何注册表项。请确认已使用管理员权限运行。") -ForegroundColor Red
@@ -3999,8 +3998,42 @@ function Get-ForceGuestValue {
 function Get-GuestOnlySharingWarning {
     param($Value = (Get-ForceGuestValue))
     if ($Value -is [int] -and $Value -eq 1) {
-        Get-AppText 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. For named local accounts, use Host/Print Server repair (1 -> 3).' 'Mode khusus tamu (ForceGuest=1) memetakan login jaringan akun lokal ke akun Tamu. Untuk menggunakan akun lokal masing-masing, jalankan perbaikan Host/Print Server (1 -> 3).' '已启用“仅来宾”（ForceGuest=1）。本地账号通过网络登录本机时会被映射为来宾。如需使用本地账号自身的权限，请在共享主机上运行主机修复（1 → 3）。'
+        Get-AppText 'Guest-only sharing (ForceGuest=1) maps local network logons to Guest. To use named local accounts, select 3 -> 11 -> 1 (Classic) on the sharing host.' 'Mode khusus tamu (ForceGuest=1) memetakan login jaringan akun lokal ke Tamu. Untuk memakai akun lokal masing-masing, pilih 3 -> 11 -> 1 (Klasik) pada host.' '已启用“仅来宾”（ForceGuest=1）。本地账号通过网络登录本机时会被映射为来宾。如需按本地账号的权限访问共享，请在共享主机上选 3 → 11 → 1（经典）。'
     }
+}
+
+function Set-LocalSharingMode([int]$Value) {
+    try {
+        Set-SafeReg -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name ForceGuest -Value $Value -Type DWord -ErrorAction Stop
+        $written = Get-ForceGuestValue
+        if ($written -isnot [int] -or $written -ne $Value) { throw "ForceGuest != DWORD $Value" }
+        Write-Log (Get-AppText "Sharing mode updated (ForceGuest=$Value)." "Mode berbagi diperbarui (ForceGuest=$Value)." "共享模式已更新（ForceGuest=$Value）。") -Type "SUCCESS"
+    } catch {
+        Write-Log (Get-AppText "Could not change sharing mode: $_" "Gagal mengubah mode berbagi: $_" "未能切换共享模式：$_") -Type "ERROR"
+    }
+}
+
+function Select-LocalSharingMode {
+    $current = Get-ForceGuestValue
+    if ($current -isnot [int] -or $current -notin 0,1) {
+        Write-Log (Get-AppText 'Cannot determine the sharing mode. Check the local security policy before switching.' 'Mode berbagi tidak dapat ditentukan. Periksa kebijakan keamanan lokal sebelum beralih.' '无法确定本机共享模式。请先在本地安全策略中核对“网络访问：本地帐户的共享和安全模型”。') -Type 'WARNING'
+        return
+    }
+    $mode = if ($current -eq 0) { Get-AppText 'Classic' 'Klasik' '经典' } else { Get-AppText 'Guest only' 'Khusus tamu' '仅来宾' }
+    Write-Host (Get-AppText "  Current mode on this computer: $mode" "  Mode saat ini pada komputer ini: $mode" "  本机当前共享模式：$mode") -ForegroundColor Cyan
+    Write-Host (Get-AppText '  [1] Classic: local users access shares as themselves.' '  [1] Klasik: pengguna lokal mengakses berbagi dengan akun sendiri.' '  [1] 经典：本地用户按自己账号的权限访问共享。')
+    Write-Host (Get-AppText '  [2] Guest only: map network logons using local accounts to Guest.' '  [2] Khusus tamu: login jaringan akun lokal dipetakan ke Tamu.' '  [2] 仅来宾：本地账号通过网络访问本机时统一使用来宾身份。')
+    $choice = Read-Host (Get-AppText '  Select 1 or 2; Enter to cancel' '  Pilih 1 atau 2; Enter untuk batal' '  输入 1 或 2，直接回车取消')
+    if ($choice -notin '1','2') { return }
+    $target = [int]$choice - 1
+    if ($current -eq $target) {
+        Write-Host (Get-AppText '  Already selected.' '  Mode sudah aktif.' '  已是所选模式。')
+        return
+    }
+    $lsaExported = $false
+    Backup-Registry -LsaOnly -LsaExported ([ref]$lsaExported)
+    if ($lsaExported) { Set-LocalSharingMode $target }
+    else { Write-Log (Get-AppText 'LSA backup failed; change skipped.' 'Cadangan LSA gagal; perubahan dilewati.' 'LSA 备份失败，已跳过共享模式修改。') -Type 'WARNING' }
 }
 
 function Fix-HostServerRole {
@@ -4021,15 +4054,7 @@ function Fix-HostServerRole {
         Write-Log $warning -Type "WARNING"
         $answer = Read-Host (Get-AppText '  Switch to Classic sharing so local users authenticate as themselves? [Y/n]' '  Beralih ke mode Klasik agar pengguna lokal masuk dengan akun masing-masing? [Y/t]' '  是否切换为“经典”模式，让本地用户以自己的身份访问共享？[Y/n，回车确认]')
         if ($null -ne $answer -and $answer.Trim() -match '^(y|yes|ya)?$') {
-            $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-            try {
-                Set-SafeReg -Path $lsa -Name ForceGuest -Value 0 -Type DWord -ErrorAction Stop
-                $written = Get-ItemPropertyValue $lsa -Name ForceGuest -ErrorAction Stop
-                if ($written -isnot [int] -or $written -ne 0) { throw 'ForceGuest != DWORD 0' }
-                Write-Log (Get-AppText 'Classic sharing enabled (ForceGuest=0).' 'Mode berbagi Klasik diaktifkan (ForceGuest=0).' '已启用经典共享模式（ForceGuest=0）。') -Type "SUCCESS"
-            } catch {
-                Write-Log (Get-AppText "Could not enable Classic sharing: $_" "Gagal mengaktifkan mode berbagi Klasik: $_" "未能启用经典共享模式：$_") -Type "ERROR"
-            }
+            Set-LocalSharingMode 0
         }
     }
 
@@ -5218,12 +5243,13 @@ function Show-Submenu3 {
         Write-Host (Get-AppText "  [8] Total Network & DNS Cache Refresh (Flush DNS, NetBIOS & SMB Session Purge)" "  [8] Segarkan Cache Jaringan & DNS (Flush DNS, NetBIOS & Bersihkan Sesi SMB)" "  [8] 刷新网络和 DNS 缓存（DNS、NetBIOS 和 SMB 会话）") -ForegroundColor White
         Write-Host (Get-AppText "  [9] Disable IPv6 Protocol Stack (Use if office LAN is pure IPv4)" "  [9] Matikan Protokol IPv6 (Gunakan jika LAN Kantor Murni IPv4)" "  [9] 禁用 IPv6 协议栈（适用于纯 IPv4 局域网）") -ForegroundColor White
         Write-Host (Get-AppText "  [10] Install IPP / Mopria Sharing Foundation & Legacy LPR/LPD Protocols" "  [10] Pasang Fondasi Berbagi IPP / Mopria & Protokol Legacy LPR/LPD" "  [10] 安装 IPP / Mopria 及旧版 LPR/LPD 支持") -ForegroundColor White
+        Write-Host (Get-AppText '  [11] Switch local sharing mode (Classic / Guest only)' '  [11] Ubah mode berbagi lokal (Klasik / Khusus tamu)' '  [11] 切换本机共享模式（经典 / 仅来宾）') -ForegroundColor White
         Write-Host ""
         Write-Host (Get-AppText "  [L] Switch Language / Ganti Bahasa" "  [L] Ganti Bahasa / 切换语言" "  [L] Switch language / 切换语言") -ForegroundColor DarkCyan
         Write-Host (Get-AppText "  [B] Back to Main Menu" "  [B] Kembali ke Menu Utama" "  [B] 返回主菜单") -ForegroundColor Cyan
         Write-Host ""
         Write-Host ("-" * 86) -ForegroundColor Cyan
-        Write-Host (Get-AppText "Select option [1-10], L, or B: " "Pilih nomor [1-10], L, atau B: " "请选择 [1-10]、L 或 B： ") -NoNewline -ForegroundColor Yellow
+        Write-Host (Get-AppText "Select option [1-11], L, or B: " "Pilih nomor [1-11], L, atau B: " "请选择 [1-11]、L 或 B： ") -NoNewline -ForegroundColor Yellow
         $sub = Read-Host
         if ($null -eq $sub) { return }
         if ([string]::IsNullOrWhiteSpace($sub)) { continue }
@@ -5265,6 +5291,7 @@ function Show-Submenu3 {
                 Pause-User
             }
             '9' { Disable-IPv6; Pause-User }
+            '11' { Select-LocalSharingMode; Pause-User }
             '10' {
                 Fix-IPPSharing
                 Manage-LPR
@@ -6115,6 +6142,8 @@ function Invoke-AnalyzeMode {
     $forceGuest = $result.ForceGuest
     if ($warning = Get-GuestOnlySharingWarning -Value $forceGuest) {
         $smbDrift += (Get-AppText 'Guest-only sharing: local network logons map to Guest.' 'Mode khusus tamu: login jaringan akun lokal dipetakan ke Tamu.' '仅来宾：已启用，本地账号通过网络登录时会被映射为来宾。')
+    } elseif ($forceGuest -isnot [int] -or $forceGuest -ne 0) {
+        $smbDrift += (Get-AppText 'Local sharing mode could not be determined.' 'Mode berbagi lokal tidak dapat ditentukan.' '无法确定本机共享模式。')
     }
     try {
         $clientSign = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" -Name RequireSecuritySignature -ErrorAction SilentlyContinue).RequireSecuritySignature
@@ -6134,17 +6163,20 @@ function Invoke-AnalyzeMode {
     Write-Host (Get-AppText "`n  --- TARGETED ACTION PLAN ---" -Zh "`n  --- 建议操作 ---") -ForegroundColor Cyan
     $execCmd = if ($script:isExe) { ".\WindowsPrinterSharingFix.exe" } else { ".\WindowsPrinterSharingFix.ps1" }
     $otherDrift = $result.FAIL + $result.MISSING - [int]($forceGuest -isnot [int] -or $forceGuest -ne 0)
-    if ($otherDrift -eq 0) {
-        if ($warning) { Write-Host (Get-AppText '  [->] For named local accounts, run host repair (1 -> 3).' '  [->] Untuk akun lokal, jalankan perbaikan host (1 -> 3).' '  [->] 如需按本地账号权限共享，请在主机上运行修复（1 → 3）。') -ForegroundColor Yellow }
-        elseif ($forceGuest -is [int] -and $forceGuest -eq 0) { Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green }
-        else { Write-Host (Get-AppText '  [->] Check the local sharing policy on the host.' '  [->] Periksa kebijakan berbagi lokal di host printer.' -Zh '  [->] 请在共享主机上核对本地账号的共享模式。') -ForegroundColor Yellow }
-    } else {
+    if ($warning) {
+        Write-Host (Get-AppText '  [->] For named accounts: on the sharing host select 3 -> 11 -> 1 (Classic), then run Analyze again.' '  [->] Untuk akun lokal: pada host pilih 3 -> 11 -> 1 (Klasik), lalu jalankan Analyze lagi.' '  [->] 要用本地账号访问共享，请在共享主机上选 3 → 11 → 1（经典），再运行 Analyze 复查。') -ForegroundColor Yellow
+    } elseif ($forceGuest -isnot [int] -or $forceGuest -ne 0) {
+        Write-Host (Get-AppText '  [->] Check the local sharing policy on the host.' '  [->] Periksa kebijakan berbagi lokal di host printer.' '  [->] 请在共享主机上核对本地账号的共享模式。') -ForegroundColor Yellow
+    } elseif ($otherDrift -eq 0) {
+        Write-Host (Get-AppText "  [+] All fix values and protocols are correctly applied. System is fully operational." -Zh "  [+] 已检查的配置项和协议均符合预期。") -ForegroundColor Green
+    }
+    if ($otherDrift -gt 0) {
         Write-Host (Get-AppText "  [->] Primary Fix: Run AllFix ($execCmd -AllFix or Menu [1] -> [1]) to resolve $otherDrift baseline items." -Zh "  [->] 常规修复：运行 ALLFIX（$execCmd -AllFix 或菜单 [1] -> [1]），处理 $otherDrift 项常规配置偏差。") -ForegroundColor Yellow
         if ($handleDrift.Count -gt 0) {
             Write-Host (Get-AppText "  [->] 0x00000006 Fix: Run Menu [1] -> [4] (Client Workstation Role) to restore clean V3 DLLs & purge stale DEVMODEs." -Zh "  [->] 0x00000006：使用菜单 [1] -> [4] 优化客户端，修复 V3 DLL 并清理残留的 DEVMODE。") -ForegroundColor Yellow
         }
         Write-Host (Get-AppText "  [->] Permanent Bypass: If 0x709 or 0x06 recurs, run Menu [7] -> [1] (Map Local Port UNC)." -Zh "  [->] 若 0x709 或 0x06 再次出现，可通过菜单 [7] -> [1] 映射本地 UNC 端口。") -ForegroundColor Yellow
-        Write-Host (Get-AppText "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -Zh "  [->] 在连接打印机的主机上通过菜单 [1] -> [3] 优化打印服务器。") -ForegroundColor Yellow
+        if (!$warning) { Write-Host (Get-AppText "  [->] Host Requirement: Ensure Menu [1] -> [3] (Host Server Role) is executed on the printer HOST PC." -Zh "  [->] 在连接打印机的主机上通过菜单 [1] -> [3] 优化打印服务器。") -ForegroundColor Yellow }
         Write-Host (Get-AppText "  [->] Verification: Reboot after repairs, then run $execCmd -Verify to confirm persistence." -Zh "  [->] 修复后重新启动，再运行 $execCmd -Verify 确认设置已生效。") -ForegroundColor Cyan
     }
     $result | Add-Member -NotePropertyName GuestOnlySharing -NotePropertyValue ([bool]$warning)
