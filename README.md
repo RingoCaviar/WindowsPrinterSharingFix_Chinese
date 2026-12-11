@@ -1,3 +1,5 @@
+[简体中文说明](README.zh-CN.md) · [中文离线手册](docs/documentation.zh-CN.html)
+
 <div align="center">
 
   <h1>Windows Printer Sharing Fix</h1>
@@ -18,7 +20,7 @@
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/network/members"><img src="https://img.shields.io/github/forks/khairudinfahmi/WindowsPrinterSharingFix?style=flat-square&logo=github&color=3b82f6" alt="GitHub Forks"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix/issues"><img src="https://img.shields.io/github/issues/khairudinfahmi/WindowsPrinterSharingFix?style=flat-square&color=ef4444" alt="GitHub Issues"></a>
     <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?style=flat-square&logo=powershell&logoColor=white" alt="PowerShell"></a>
-    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Language-English%20%7C%20Indonesian-8b5cf6?style=flat-square" alt="Language"></a>
+    <a href="https://github.com/khairudinfahmi/WindowsPrinterSharingFix"><img src="https://img.shields.io/badge/Language-English%20%7C%20Indonesian%20%7C%20Simplified%20Chinese-8b5cf6?style=flat-square" alt="Language"></a>
   </p>
 
   <p>

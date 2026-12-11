@@ -1,4 +1,4 @@
-$ProjectRoot = Split-Path $PSScriptRoot -Parent
+﻿$ProjectRoot = Split-Path $PSScriptRoot -Parent
 
 $SourceFile = Join-Path $ProjectRoot "src\WindowsPrinterSharingFix.ps1"
 $OutputDir  = Join-Path $ProjectRoot "release"
@@ -62,6 +62,8 @@ try {
         Write-Host "Documentation bundled: $docDest" -ForegroundColor Green
     }
     
+    Copy-Item (Join-Path $ProjectRoot "docs\documentation.zh-CN.html") $OutputDir -Force
+
     $assetScript = Join-Path $PSScriptRoot "Generate-ShowcaseAssets.ps1"
     if (Test-Path $assetScript) {
         Write-Host "Refreshing showcase assets & dynamic SVGs..." -ForegroundColor Cyan
