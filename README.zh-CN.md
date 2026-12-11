@@ -1,6 +1,6 @@
 # Windows 打印机共享修复工具
 
-[English README](README.md) · [简体中文离线手册](docs/documentation.zh-CN.html)
+[完整简体中文说明](README.md) · [简体中文离线手册](docs/documentation.zh-CN.html) · [English README](https://github.com/khairudinfahmi/WindowsPrinterSharingFix/blob/baee2660d6ffbba2bdf9f11ca4e47814f94e2f7f/README.md)
 
 使用 PowerShell 诊断和修复 Windows 网络打印问题。你可以检查打印后台处理程序（Print Spooler）、SMB、RPC 和打印驱动程序配置，按错误代码选择修复模块，或扫描局域网内的共享打印机并映射 UNC 端口。原项目面向 Windows 10、Windows 11 和 Windows Server，包含 x64 和 ARM64 兼容处理。
 
@@ -74,4 +74,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Compile-ToExe.ps
 
 ## 原项目和许可证
 
-本分支基于 khairudinfahmi 的 Windows Printer Sharing Fix，沿用 [GPL-3.0 许可证](LICENSE)。原项目的发布说明、英文参考和捐赠信息见 [上游仓库](https://github.com/khairudinfahmi/WindowsPrinterSharingFix)与 [英文 README](README.md)。
+本分支基于 khairudinfahmi 的 Windows Printer Sharing Fix，沿用 [GPL-3.0 许可证](LICENSE)。更多信息见本仓库的[完整说明](README.md)和[上游仓库](https://github.com/khairudinfahmi/WindowsPrinterSharingFix)。
